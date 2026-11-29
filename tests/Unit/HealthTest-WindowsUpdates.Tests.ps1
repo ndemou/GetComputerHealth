@@ -92,6 +92,21 @@ Describe 'Windows update checks' {
       $script:criteriaUsed | Should -Match 'e6cf1350-c01b-414d-a61f-263d14d133b4'
       $script:criteriaUsed | Should -Not -Match 'e0789628-ce08-4437-be74-2495b842f43b'
       $script:criteriaUsed | Should -Match "IsInstalled=0 and IsHidden=0 and Type='Software'"
+      $script:criteriaUsed | Should -Match "IsInstalled=0 and IsHidden=1 and Type='Software'"
+    }
+
+    It 'preserves the hidden flag on a cached security update' {
+      $script:searchResult.Updates = @([pscustomobject]@{
+        Identity = [pscustomobject]@{ UpdateID = 'hidden-update' }
+        Title = 'Windows cumulative update'
+        KBArticleIDs = @('5131090')
+        LastDeploymentChangeTime = $script:now.AddDays(-2).ToUniversalTime()
+        IsHidden = $true
+      })
+      $result = Get-CachedWindowsSecurityUpdates -Now $script:now
+      $result.Succeeded | Should -BeTrue
+      $result.Updates[0].IsHidden | Should -BeTrue
+      $result.Updates[0].KB | Should -Be 'KB5131090'
     }
 
     It 'does not activate WUA when its service is stopped' {
@@ -107,6 +122,7 @@ Describe 'Windows update checks' {
         Identity = [pscustomobject]@{ UpdateID = 'stuck' }
         Title = 'Critical Windows update'; KBArticleIDs = @('1234567')
         LastDeploymentChangeTime = $script:now.AddDays(-20)
+        IsHidden = $false
       })
       $result = Get-CachedWindowsSecurityUpdates -Now $script:now
       $result.Succeeded | Should -BeFalse
@@ -293,6 +309,39 @@ Describe 'Windows update checks' {
       HealthTest-WindowsUpdates
       $script:warnings.Count | Should -Be 1
       $script:warnings[0] | Should -Match "^\[$Level\]"
+    }
+
+    It 'reports a hidden monthly baseline as a warning even after the failure threshold' {
+      $hidden = New-TestPendingUpdate -Days 19
+      $hidden.KB = 'KB5131090'
+      $hidden | Add-Member -NotePropertyName IsHidden -NotePropertyValue $true
+      $baseline = New-TestPendingUpdate -Days 19
+      $baseline.KB = 'KB5131090'
+      $baseline.IsMonthlyBaseline = $true
+      $script:pendingFacts.Updates = @($hidden, $baseline)
+      HealthTest-WindowsUpdates
+      $script:warnings.Count | Should -Be 1
+      $script:warnings[0] | Should -Match '^\[WARNING\].*hidden, uninstalled'
+      $script:warnings[0] | Should -Match 'Hidden update: KB5131090'
+      $script:warnings[0] | Should -Match 'provides the latest monthly security baseline'
+      $script:warnings[0] | Should -Match 'temporarily exclude it when it has caused a problem'
+    }
+
+    It 'keeps overdue visible failures separate from hidden warnings' {
+      $visible = New-TestPendingUpdate -Days 19
+      $visible.KB = 'KB5136487'
+      $hidden = New-TestPendingUpdate -Days 19
+      $hidden.KB = 'KB5131090'
+      $hidden | Add-Member -NotePropertyName IsHidden -NotePropertyValue $true
+      $script:pendingFacts.Updates = @($visible, $hidden)
+      HealthTest-WindowsUpdates
+      $script:warnings.Count | Should -Be 2
+      $script:warnings[0] | Should -Match '^\[FAILURE\]'
+      $script:warnings[0] | Should -Match 'KB5136487'
+      $script:warnings[0] | Should -Not -Match 'KB5131090'
+      $script:warnings[1] | Should -Match '^\[WARNING\].*hidden, uninstalled'
+      $script:warnings[1] | Should -Match 'KB5131090'
+      $script:warnings[1] | Should -Not -Match 'KB5136487'
     }
 
     It 'applies installation-age boundaries independently of the pending list' -ForEach @(

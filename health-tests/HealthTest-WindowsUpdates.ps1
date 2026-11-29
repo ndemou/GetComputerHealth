@@ -62,8 +62,12 @@ function Get-CachedWindowsSecurityUpdates {
     $searcher.Online = $false
     $searcher.CanAutomaticallyUpgradeService = $false
     $searcher.IncludePotentiallySupersededUpdates = $false
-    $criteria = "IsInstalled=0 and IsHidden=0 and Type='Software' and CategoryIDs contains '0fa1201d-4330-4fa8-8ae9-b877473b6441'"
-    $criteria += " or IsInstalled=0 and IsHidden=0 and Type='Software' and CategoryIDs contains 'e6cf1350-c01b-414d-a61f-263d14d133b4'"
+    $clauses = foreach ($hidden in 0, 1) {
+      foreach ($category in '0fa1201d-4330-4fa8-8ae9-b877473b6441', 'e6cf1350-c01b-414d-a61f-263d14d133b4') {
+        "IsInstalled=0 and IsHidden=$hidden and Type='Software' and CategoryIDs contains '$category'"
+      }
+    }
+    $criteria = $clauses -join ' or '
     $searchResult = $searcher.Search($criteria)
     foreach ($update in $searchResult.Updates) {
       $published = [datetime]::SpecifyKind([datetime]$update.LastDeploymentChangeTime, [DateTimeKind]::Utc)
@@ -77,6 +81,7 @@ function Get-CachedWindowsSecurityUpdates {
         AgeDays = $null
         Source = 'Windows Update cached security/critical classification'
         IsMonthlyBaseline = $false
+        IsHidden = [bool]$update.IsHidden
       }
     }
     # SucceededWithErrors is incomplete, including when zero updates are returned.
@@ -176,6 +181,7 @@ function Get-OnlineWindowsSecurityBaseline {
         AgeDays = $null
         Source = "Microsoft release history; gap since $($oldest.KB); target $($latest.KB)"
         IsMonthlyBaseline = $true
+        IsHidden = $false
       })
     }
     $result.Succeeded = $true
@@ -271,19 +277,34 @@ Uses: Check-PendingSecurityUpdates, Check-UpdateAge.
   }
   $pendingLevel = $null
   $updateDetails = @()
+  $hiddenDetails = @()
+  $hiddenKbs = @($pending.Updates | Where-Object { $_.PSObject.Properties['IsHidden'] -and $_.IsHidden } | ForEach-Object { $_.KB -split ',\s*' })
   foreach ($update in $pending.Updates) {
+    $isHidden = $null -ne $update.PSObject.Properties['IsHidden'] -and $update.IsHidden
+    $hiddenBaseline = $update.IsMonthlyBaseline -and $update.KB -and $update.KB -in $hiddenKbs
     Write-Debug "Pending Windows update: id=$($update.Id); title=$($update.Title); KB=$($update.KB); age days=$($update.AgeDays); publication/gap date (UTC)=$($update.PublishedDate); source=$($update.Source)."
     if ($null -eq $update.AgeDays) {
       $missingText = 'The age of this missing update could not be determined.'
     } else {
-      if ($update.AgeDays -ge $PendingFailDays) { $pendingLevel = 'FAILURE' }
-      elseif ($update.AgeDays -ge $PendingWarnDays -and -not $pendingLevel) { $pendingLevel = 'WARNING' }
+      if (-not $isHidden -and -not $hiddenBaseline) {
+        if ($update.AgeDays -ge $PendingFailDays) { $pendingLevel = 'FAILURE' }
+        elseif ($update.AgeDays -ge $PendingWarnDays -and -not $pendingLevel) { $pendingLevel = 'WARNING' }
+      }
       $dateText = $update.PublishedDate.ToString('yyyy-MM-dd')
       if ($update.IsMonthlyBaseline) {
         $missingText = "Missing monthly security updates since $($update.AgeDays) days ago ($dateText)."
       } else {
         $missingText = "An uninstalled security or critical update was last published $($update.AgeDays) days ago ($dateText)."
       }
+    }
+    if ($isHidden) {
+      $description = if ($update.KB) { "$($update.KB) - $($update.Title)" } else { $update.Title }
+      $hiddenDetails += "Hidden update: $description.`n$missingText"
+      continue
+    }
+    if ($hiddenBaseline) {
+      $hiddenDetails += "$missingText`n$($update.KB) is the hidden update that provides the latest monthly security baseline."
+      continue
     }
     if ($update.IsMonthlyBaseline) {
       $targetText = "`nLatest monthly security update to install: $($update.KB)."
@@ -302,6 +323,11 @@ Uses: Check-PendingSecurityUpdates, Check-UpdateAge.
     }
     $details = $updateDetails -join "`n`n"
     Write-Warning "[$pendingLevel] This computer is missing Windows security or critical updates.`nCheck Windows Update for failed or blocked installations.`n`n$details"
+  }
+  if ($hiddenDetails.Count -gt 0) {
+    $hadIssue = $true
+    $details = $hiddenDetails -join "`n`n"
+    Write-Warning "[WARNING] Windows Update has hidden, uninstalled security or critical updates.`n`n$details`n`nHiding an update is a way to temporarily exclude it when it has caused a problem. Review why it was hidden before making it visible again."
   }
   if (-not $age.Succeeded) {
     $hadIssue = $true
