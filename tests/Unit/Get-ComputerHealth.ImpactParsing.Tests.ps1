@@ -7,17 +7,14 @@
     $tokens = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors)
 
-    $funcAst = $ast.Find({
-        param($node)
-        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -eq 'Get-HealthTestTagsMetadata'
-      }, $true)
-
-    if ($null -eq $funcAst) {
-      throw "Function not found in ${scriptPath}: Get-HealthTestTagsMetadata"
+    foreach ($functionName in @('Test-HealthTestIsSlow', 'Get-HealthTestTagsMetadata')) {
+      $funcAst = $ast.Find({
+          param($node)
+          $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+          $node.Name -eq $functionName
+        }, $true)
+      . ([scriptblock]::Create($funcAst.Extent.Text))
     }
-
-    . ([scriptblock]::Create($funcAst.Extent.Text))
   }
 
   It 'marks High(Time) tests as slow' {

@@ -123,22 +123,24 @@ not collect more information than the exception already provides. Findings are
 processed after the script returns, so an unhandled exception can also prevent
 earlier output from that script from becoming findings.
 
+## Timeouts
+
+The runner allows five minutes per script. To mark a script as slow and allow
+15 minutes, add `Impact: High(Time)` (or `Impact: Time(High)`) on its own line
+inside a comment block. `-SkipSlowTests` skips scripts with that marker.
+When a script reaches its limit, the runner stops its PowerShell worker, reports
+a failure for that script, and continues. Findings from the interrupted script
+are discarded.
+
 ## Execution Scope and Available Symbols
 
-Custom test scripts are currently executed with:
+The runner executes custom scripts in a child scope inside its PowerShell
+worker. The worker starts in the caller's current location and loads applicable
+built-in tests and their helpers.
 
-```powershell
-& $ScriptPath 3>&1
-```
-
-inside the already prepared `Get-ComputerHealth.ps1` session.
-
-That means your script runs in a **child script scope** of the same PowerShell
-session. This is only a light form of isolation:
-
-- your script **can** write to the `global:` scope but it must not.  
-- your script **can read and call** functions and variables that are already
-  loaded. Most useful items are:
+- Keep any variables you create in your script's scope.
+- Your script can read and call the worker's loaded functions and variables.
+  Commonly used items are:
     - `$Global:GchData`, which currently contains:
       - `GetCurrentDomain`
       - `SkipSlowTests`

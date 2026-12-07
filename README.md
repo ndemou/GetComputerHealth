@@ -247,6 +247,7 @@ $results | ogv
 > * `-OutputObjects` is what populates `$results`.
 > * `-Hide DIP` hides **D**ebug, **I**nfo, and **P**ass messages from the console, showing only **N**otices, **W**arnings, **F**ailures, and **S**uppressed messages.
 > * Available options let you skip slow tests (`-SkipSlowTests`), skip non-essential tests (`-SkipNonEssentialTests`), exclude specific tests (`-ExcludeTests`), run specific tests (`-OnlyTheseTests`), or explicitly enable the guarded active diagnostics (`-IReallyWantToRunTestsThatChangeState`). Autocomplete using `-` + `TAB` is your friend. `-ListAllBuiltInTests` will give you a list of all tests, including guarded tests that are not loaded by default.
+> * Each test has a five-minute deadline. Tests marked as high time impact have 15 minutes. The orchestrator allows 60 minutes per computer. A timeout is reported as a failure, and the run continues.
 
 > **Tip:** Run one built-in test through the runner with `Get-ComputerHealth.ps1 -OutputConsoleMessages -OnlyTheseTests PendingReboot`. Direct script execution skips the runner's host-applicability checks, suppression handling, and state-change opt-in guard. `HealthTest-DomainARecordPointsToDcIp.ps1` and `HealthTest-InterfaceDnsServersUseDcs.ps1` also depend on the DC IP list that the runner initializes from `-IpsOfAllDcs`.
 

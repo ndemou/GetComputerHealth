@@ -14,6 +14,10 @@ Describe 'SuppressRepeats findings' {
         }, $true)
       . ([scriptblock]::Create($functionAst.Extent.Text))
     }
+    function Invoke-TimedHealthTest {
+      param($Worker, $Target, [switch]$Slow, $Domain)
+      & $Target 3>&1
+    }
     $wrapperAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:RepoRoot 'Invoke-GetComputerHealth.ps1'), [ref]$tokens, [ref]$parseErrors)
     $blockAssignment = $wrapperAst.Find({ param($node)
         $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$healthCheckBlock'
@@ -185,7 +189,7 @@ Describe 'SuppressRepeats findings' {
       Write-Warning '[FAILURE][SuppressRepeats] A particular failed execution'
       Write-Warning '[WARNING] A disabled task'
     }
-    Mock Get-HealthTestTagsMetadata { [pscustomobject]@{ Tags = @(); TestName = 'RepeatFixture' } }
+    Mock Get-HealthTestTagsMetadata { [pscustomobject]@{ Tags = @(); TestName = 'RepeatFixture'; IsSlowTest = $false } }
     $first = @(Invoke-HealthTest 'HealthTest-RepeatFixture' | Where-Object { $_.Level -in @('failure', 'warning') })
     $second = @(Invoke-HealthTest 'HealthTest-RepeatFixture' | Where-Object { $_.Level -in @('failure', 'warning') })
     $first.Count | Should -Be 2
@@ -202,7 +206,7 @@ Describe 'SuppressRepeats findings' {
 
   It 'identifies suppression by the inventory tag for legacy log objects' {
     function HealthTest-RepeatFixture { Log-Notice 'Known inventory' }
-    Mock Get-HealthTestTagsMetadata { [pscustomobject]@{ Tags = @('Suppressed'); TestName = 'RepeatFixture' } }
+    Mock Get-HealthTestTagsMetadata { [pscustomobject]@{ Tags = @('Suppressed'); TestName = 'RepeatFixture'; IsSlowTest = $false } }
     $record = Invoke-HealthTest 'HealthTest-RepeatFixture' | Where-Object { $_.Message -eq 'Known inventory' }
     $record.Suppressed | Should -BeTrue
     $record.SuppressionSource | Should -Be 'SuppressedTag'
@@ -215,7 +219,7 @@ Describe 'SuppressRepeats findings' {
     $bin = Join-Path $targetRoot 'bin'
     $healthTests = Join-Path $bin 'health-tests'
     $null = New-Item $healthTests -ItemType Directory -Force
-    foreach ($name in @('Get-ComputerHealth.ps1', 'lib-write-log-objects.ps1', 'lib-suppress-repeats.ps1')) {
+    foreach ($name in @('Get-ComputerHealth.ps1', 'lib-write-log-objects.ps1', 'lib-suppress-repeats.ps1', 'lib-health-test-worker.ps1')) {
       Copy-Item (Join-Path $script:RepoRoot $name) (Join-Path $bin $name)
     }
     Copy-Item (Join-Path $script:RepoRoot 'health-tests\helpers-for-healthtests.ps1') $healthTests

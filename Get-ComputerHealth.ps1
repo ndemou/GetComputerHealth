@@ -10,6 +10,7 @@ Supports:
 - Running only selected tests (`-OnlyTheseTests`) and/or skipping specific tests (`-ExcludeTests`).
 - Running the separately guarded state-changing built-in tests only when `-IReallyWantToRunTestsThatChangeState` is supplied.
 - Running custom tests by executing `.ps1` files directly. `-IncludeTestsFromFolder` remains as a deprecated compatibility parameter that selects which custom scripts to run.
+- Enforcing a five-minute deadline per health test, extended to 15 minutes for high time impact. The runner reports a failure for a timed-out test and continues.
 - Suppressing expected notices/warnings/failures by 8-hex "signature" hashes, either temporarily for the current run (`-WhitelistSigs`) or by appending a permanent suppression entry (`-AddWhitelisting`) to a suppression file.
 - Requiring specific findings from selected tests. If a required signature is not emitted when that test runs, a failure is emitted. Required findings are stored in `.\config\required_findings.psd1` and can be updated with `-SetAsRequired`.
 
@@ -295,9 +296,13 @@ $script:Config = [pscustomobject]@{
 #------------------------------------------
 # Dot source libraries of functions
 #
-. (Join-Path -Path $PSScriptRoot -ChildPath "lib-write-log-objects.ps1")
+$healthTestLogLibrary = Join-Path $PSScriptRoot 'lib-write-log-objects.ps1'
+$healthTestHelpers = Join-Path $PSScriptRoot 'health-tests\helpers-for-healthtests.ps1'
+$healthTestSources = @($healthTestHelpers)
+. $healthTestLogLibrary
+. $healthTestHelpers
 . (Join-Path -Path $PSScriptRoot -ChildPath 'lib-suppress-repeats.ps1')
-. (Join-Path -Path $PSScriptRoot -ChildPath "health-tests\helpers-for-healthtests.ps1")
+. (Join-Path -Path $PSScriptRoot -ChildPath 'lib-health-test-worker.ps1')
 
 #------------------------------------------
 # Helper functions specific to this script except tests
@@ -685,7 +690,8 @@ FunctionName, Time, ElapsedMilliseconds, Output, Success, Error, Category, Reaso
   param(
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
-    [string]$FunctionName
+    [string]$FunctionName,
+    [hashtable]$Worker
   )
 
   $metaForExclude = Get-HealthTestTagsMetadata -FunctionName $FunctionName
@@ -713,7 +719,6 @@ FunctionName, Time, ElapsedMilliseconds, Output, Success, Error, Category, Reaso
     return
   }
 
-  $target = (Get-Item ("Function:\{0}" -f $cmd.Name)).ScriptBlock
   $oldEap = $ErrorActionPreference
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   try {
@@ -724,14 +729,8 @@ FunctionName, Time, ElapsedMilliseconds, Output, Success, Error, Category, Reaso
     $pendingOutputRecords = New-Object 'System.Collections.Generic.List[object]'
     $ErrorActionPreference = 'Stop'
 
-    $result = & {
-      $WarningPreference = 'Continue'
-      if ($FunctionName -eq 'HealthTest-DfsrBacklog' -and $DfsrBacklogDomain) {
-        & $target -Domain $DfsrBacklogDomain 3>&1
-      } else {
-        & $target 3>&1
-      }
-    }
+    $domain = if ($FunctionName -eq 'HealthTest-DfsrBacklog') { $DfsrBacklogDomain }
+    $result = Invoke-TimedHealthTest -Worker $Worker -Target $FunctionName -Slow:$metaForExclude.IsSlowTest -Domain $domain
 
     foreach ($item in $result) {
       if ($item -is [System.Management.Automation.WarningRecord]) {
@@ -821,6 +820,9 @@ FunctionName, Time, ElapsedMilliseconds, Output, Success, Error, Category, Reaso
     if ($cntProperRecord -eq 0 -and $cntImproperRecord -eq 0) {
       Log-notice "$FunctionName returned no output (this is due to a programmer's mistake; the test may or may not have passed)"
     }
+  }
+  catch [System.TimeoutException] {
+    throw
   }
   catch {
     $err = $_
@@ -1008,10 +1010,12 @@ function Invoke-CustomHealthTestScript {
     $legacyLogDetected = $false
     $ErrorActionPreference = 'Stop'
 
-    $result = & {
-      $WarningPreference = 'Continue'
-      & $ScriptPath 3>&1
+    $isSlow = Test-HealthTestIsSlow -Definition (Get-Content -LiteralPath $ScriptPath -Raw)
+    if ($isSlow -and $SkipSlowTests) {
+      Log-Info "Skipping slow custom test $ScriptPath because of -SkipSlowTests switch"
+      return
     }
+    $result = Invoke-TimedHealthTest -Worker $script:HealthTestWorker -Target $ScriptPath -Slow:$isSlow
 
     foreach ($item in $result) {
       if ($item -is [System.Management.Automation.WarningRecord]) {
@@ -1054,6 +1058,10 @@ function Invoke-CustomHealthTestScript {
       $comment = Add-CustomTestScriptReferenceComment -ScriptPath $ScriptPath
       Log-Notice "Custom test script '$ScriptPath' returned no output (this is due to a programmer's mistake; the test may or may not have passed)" -Comment $comment -Emitter $ScriptPath
     }
+  }
+  catch [System.TimeoutException] {
+    $comment = Add-CustomTestScriptReferenceComment -ScriptPath $ScriptPath
+    Log-Failure $_.Exception.Message -Comment $comment -Emitter $ScriptPath
   }
   catch {
     $err = $_
@@ -1305,6 +1313,20 @@ function Write-UsageHelp {
   return
 }
 
+function Test-HealthTestIsSlow {
+  param([string]$Definition)
+
+  $impactMatch = [regex]::Match($Definition, '(?im)^\s*Impact:\s*(.+?)\s*$')
+  if ($impactMatch.Success) {
+    foreach ($term in ($impactMatch.Groups[1].Value -split '[,;]')) {
+      if ($term -match '^\s*(High\s*\(\s*Time\s*\)|Time\s*\(\s*High\s*\))\s*$') {
+        return $true
+      }
+    }
+  }
+  return $false
+}
+
 function Get-HealthTestTagsMetadata {
   [CmdletBinding()]
   param(
@@ -1313,21 +1335,15 @@ function Get-HealthTestTagsMetadata {
 
   $normalizedTestName = $FunctionName -replace '^HealthTest-', ''
   $tags = @()
-  $isSlowTest = $false
 
   $cmd = Get-Command -Name $FunctionName -CommandType Function -ErrorAction SilentlyContinue
   $definition = if ($cmd) { [string]$cmd.Definition } else { '' }
 
   $tagsLine = $null
-  $impactLine = $null
   if ($definition) {
     $tagMatch = [regex]::Match($definition, '(?im)^\s*Tags:\s*(.+?)\s*$')
     if ($tagMatch.Success) {
       $tagsLine = $tagMatch.Groups[1].Value.Trim()
-    }
-    $impactMatch = [regex]::Match($definition, '(?im)^\s*Impact:\s*(.+?)\s*$')
-    if ($impactMatch.Success) {
-      $impactLine = $impactMatch.Groups[1].Value.Trim()
     }
   }
 
@@ -1340,31 +1356,11 @@ function Get-HealthTestTagsMetadata {
     )
   }
 
-  if ($impactLine) {
-    $impactTerms = @(
-      $impactLine -split '[,;]' |
-      ForEach-Object { $_.Trim() } |
-      Where-Object { $_ }
-    )
-
-    foreach ($impactTerm in $impactTerms) {
-      if ($impactTerm -match '(?i)^(?<Left>[A-Za-z]+)\s*\(\s*(?<Right>[A-Za-z]+)\s*\)$') {
-        $left = $matches['Left'].ToLowerInvariant()
-        $right = $matches['Right'].ToLowerInvariant()
-
-        if ((($left -eq 'high') -and ($right -eq 'time')) -or (($left -eq 'time') -and ($right -eq 'high'))) {
-          $isSlowTest = $true
-          break
-        }
-      }
-    }
-  }
-
   [pscustomobject]@{
     FunctionName         = $FunctionName
     TestName             = $normalizedTestName
     Tags                 = @($tags)
-    IsSlowTest           = $isSlowTest
+    IsSlowTest           = Test-HealthTestIsSlow -Definition $definition
     IsPolicyTest         = ('Policy' -in $tags)
     IsSuppressedTest     = ('Suppressed' -in $tags)
     IsQuickEssentialTest = ('Essential' -in $tags)
@@ -1454,7 +1450,13 @@ function Invoke-HealthTestWithPolicyAutoset {
   $shouldAutoset = $isPolicyTest -and (-not $DontAutosetPolicy) -and `
   (-not (Test-PolicyAutosetAlreadyPerformed -PolicyTestName $policyTestName -PolicyBaselineVersion $policyBaselineVersion -SuppressionFilePath $script:Config.SuppressSignaturesPath))
 
-  $records = @(Invoke-HealthTest $FunctionName)
+  try {
+    $records = @(Invoke-HealthTest -FunctionName $FunctionName -Worker $script:HealthTestWorker)
+  }
+  catch [System.TimeoutException] {
+    Log-Failure $_.Exception.Message -Emitter $FunctionName
+    return
+  }
   if ($FunctionName -eq 'HealthTest-DfsrBacklog' -and $DeferDfsrBacklog) {
     return $records
   }
@@ -1765,8 +1767,10 @@ if ((-not $AddWhitelisting) -and (-not $SetAsRequired) -and (-not $DfsrBacklogDo
         HostIsDhcpServer               = $isHostDhcpServer
         HostIsHyperV                   = $isHostHyperV
       }
-      Get-BuiltInHealthTestScriptsToImport @importBuiltInHealthTestsParams |
-        ForEach-Object { . $_.FullName }
+      foreach ($testScript in (Get-BuiltInHealthTestScriptsToImport @importBuiltInHealthTestsParams)) {
+        $healthTestSources += $testScript.FullName
+        . $testScript.FullName
+      }
     }
     #|
     #| Dot source health tests
@@ -1849,8 +1853,39 @@ Initialize-LogSystem `
   -AdditionalSuppressedSignatures $WhitelistSigs
 
 if ($DfsrBacklogDomain) {
-  . (Join-Path $PSScriptRoot 'health-tests\HealthTest-DfsrBacklog.ps1')
-  Invoke-HealthTestWithPolicyAutoset 'HealthTest-DfsrBacklog'
+  $collectorScript = Join-Path $PSScriptRoot 'health-tests\HealthTest-DfsrBacklog.ps1'
+  $healthTestSources += $collectorScript
+  . $collectorScript
+}
+
+$script:HealthTestWorker = @{
+  Context = @{
+    Sources = $healthTestSources
+    LogLibrary = $healthTestLogLibrary
+    Location = (Get-Location).Path
+    Variables = @{
+      RunWithoutElevation = [bool]$RunWithoutElevation
+      SCRIPT_BIN_DIR = $SCRIPT_BIN_DIR
+      ROOT_DIR = $ROOT_DIR
+      CONFIG_DIR = $CONFIG_DIR
+    }
+    GchData = if (-not $DfsrBacklogDomain) {
+      [pscustomobject]@{
+        GetCurrentDomain = $null -ne $currentDomain
+        SkipSlowTests = [bool]$SkipSlowTests
+        IpsOfAllDcs = @($validIpsOfAllDcs)
+      }
+    }
+  }
+}
+
+if ($DfsrBacklogDomain) {
+  try {
+    Invoke-HealthTestWithPolicyAutoset 'HealthTest-DfsrBacklog'
+  }
+  finally {
+    Stop-HealthTestWorker -Worker $script:HealthTestWorker
+  }
   return
 }
 
@@ -1962,25 +1997,25 @@ if ($OnlyTheseTests) {
       }
     }
   }
+}
+else {
+  $selectedBuiltInTests = $allHealthTestNames
+}
 
+try {
   foreach ($functionName in $selectedBuiltInTests) {
     Invoke-HealthTestWithPolicyAutoset $functionName
   }
 
-  foreach ($scriptPath in $selectedCustomScripts) {
-    Invoke-CustomHealthTestScript -ScriptPath $scriptPath
+  if ($OnlyTheseTests) {
+    foreach ($scriptPath in $selectedCustomScripts) {
+      Invoke-CustomHealthTestScript -ScriptPath $scriptPath
+    }
   }
-
-  return
-}
-else {
-  # All tests
-  foreach ($fn in $allHealthTests) {
-    Invoke-HealthTestWithPolicyAutoset $fn.Name
+  elseif (-not [string]::IsNullOrWhiteSpace($IncludeTestsFromFolder)) {
+    Invoke-HealthTestsFromFolder -FolderPath $IncludeTestsFromFolder
   }
 }
-
-if (-not [string]::IsNullOrWhiteSpace($IncludeTestsFromFolder)) {
-  # Also Custom HealthTest-*
-  Invoke-HealthTestsFromFolder -FolderPath $IncludeTestsFromFolder
+finally {
+  Stop-HealthTestWorker -Worker $script:HealthTestWorker
 }

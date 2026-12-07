@@ -9,6 +9,7 @@ Per target:
 - Checks for updates unless disabled, then executes `.\bin\Get-ComputerHealth.ps1` with `-OutputObjects -OutputConsoleMessages`, the provided filters, and the custom tests folder (`.\config\Custom-HealthTests\`) when present. Remote targets whose embedded version matches the controller skip the updater.
 - Passes `-IReallyWantToRunTestsThatChangeState` through only when the caller explicitly supplies it.
 - For remote targets, checks basic TCP reachability and if reachable, uses `New-PSSession` to run the tests.
+- Allows 60 minutes per computer for connecting, updating the target, and running its health checks.
 
 After collection:
 - Archives all messages in `data\all-messages-<timestamp>.clixml.zip` and keeps `temp\last-all-findings.clixml` for inspection.
@@ -517,17 +518,6 @@ function Get-DomainServers {
   $results
 }
 
-function Get-TcpPortStateFast ($hostname, $ports, $timeout = 100) {
-  $tcpobj = @{}; $open = @{}; $requestCallback = $state = $null;
-  foreach ($port in $ports) {
-    $tcpobj[$port] = New-Object System.Net.Sockets.TcpClient; $null = $tcpobj[$port].BeginConnect($hostname, $port, $requestCallback, $state)
-  }
-  Start-Sleep -milli $timeOut;
-  foreach ($port in $ports) {
-    $open = ($tcpobj[$port].Connected); $tcpobj[$port].Close(); [pscustomobject]@{port = $port; open = $open }
-  }
-}
-
 function Get-LatestLocalReleaseZip {
   [CmdletBinding()]
   param(
@@ -742,6 +732,7 @@ if (-not $NoUpdate) {
 Start-InvokeTranscript -Path (Join-Path $LOG_DIR "Invoke-GetHealthDomainComputers-$timestamp.log")
 try {
 . $LIB_LOG_OBJECTS_PATH
+. (Join-Path $SCRIPT_BIN_DIR 'lib-health-test-worker.ps1')
 $IpsOfAllDcs = Resolve-IpsOfAllDcs -IpsOfAllDcs $IpsOfAllDcs -WasProvided:$PSBoundParameters.ContainsKey('IpsOfAllDcs') -CachePath $IPS_OF_ALL_DCS_CACHE_PATH
 
 if ($ExcludeServers) {
@@ -790,17 +781,6 @@ if ((-not $NoUpdate) -and $hasRemoteTargets) {
     }
   }
 }
-
-$all_messages = @()
-Write-host "`n`n`n"
-foreach ($target in $targets) {
-  Write-Progress -Activity "Checking $target" -Status "Phase #1 (preparing check)"
-  if ($targets.count -gt 1) {
-    Write-Host ""
-    Write-Host -ForegroundColor DarkGray "Checking " -NoNewline
-    Write-Host -ForegroundColor Cyan "$target" -NoNewline
-    Write-Host -ForegroundColor DarkGray " at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
-  }
 
   # The code to run on the target Computer
   $healthCheckBlock = {
@@ -1013,169 +993,196 @@ foreach ($target in $targets) {
     return $records
   }
 
-  if ($target -eq $env:COMPUTERNAME) {
-    $skipTargetUpdate = $NoUpdate -or $localUpdateAlreadyRan
-    $localChildHealthParams = Get-ChildHealthInvocationParameters -Hide $Hide -OnlyTheseTests $OnlyTheseTests -ExcludeTests $ExcludeTests -WhitelistSigs $WhitelistSigs -IReallyWantToRunTestsThatChangeState:$IReallyWantToRunTestsThatChangeState -SkipSlowTests:$SkipSlowTests -SkipPolicyTests:$SkipPolicyTests -SkipNonEssentialTests:$SkipNonEssentialTests -RunWithoutElevation:$RunWithoutElevation -IpsOfAllDcs $IpsOfAllDcs
-    $localExecutionPayload = @{
-      RootDir = $ROOT_DIR
-      WrapperState = @{
-        NoUpdate                  = $skipTargetUpdate
-        PushUpdate                = [bool]$PushUpdate
-        UpdateZipPath             = $localReleaseZip
-        UpdateZipVersion          = $localReleaseZipVersion
-        ShowAsPostponedWindowDays = $SHOW_AS_POSTPONED_WINDOW_DAYS
-      }
-      ChildHealthParams = $localChildHealthParams
+$computerCheckBlock = {
+  param([hashtable]$Run)
+
+  function Get-TcpPortStateFast ($hostname, $ports, $timeout = 100) {
+    $tcpobj = @{}; $open = @{}; $requestCallback = $state = $null;
+    foreach ($port in $ports) {
+      $tcpobj[$port] = New-Object System.Net.Sockets.TcpClient; $null = $tcpobj[$port].BeginConnect($hostname, $port, $requestCallback, $state)
     }
-    $output = & $healthCheckBlock -Payload $localExecutionPayload
+    Start-Sleep -milli $timeOut;
+    foreach ($port in $ports) {
+      $open = ($tcpobj[$port].Connected); $tcpobj[$port].Close(); [pscustomobject]@{port = $port; open = $open }
+    }
   }
-  else {
-    Write-Progress -Activity "Checking $target" -Status "Phase #1 (probing reachability)"
-    if (Get-TcpPortStateFast $target @(5985, 5986, 80, 443, 88, 135, 389, 636, 445, 3268, 3269) | Where-Object { $_.Open }) {
-      $session = $null
+
+  Set-Location -LiteralPath $Run.Location
+  $target = $Run.Target
+  $healthCheckBlock = [scriptblock]::Create($Run.HealthCheckSource)
+  $payload = $Run.Payload
+  if ($target -eq $env:COMPUTERNAME) {
+    $payload.WrapperState.NoUpdate = $payload.WrapperState.NoUpdate -or $Run.LocalUpdateAlreadyRan
+    return (& $healthCheckBlock -Payload $payload)
+  }
+
+  if (-not (Get-TcpPortStateFast $target @(5985, 5986, 80, 443, 88, 135, 389, 636, 445, 3268, 3269) | Where-Object { $_.Open })) {
+    Write-Host -ForegroundColor Red "  FAILURE: Target $target is unreachable$($Run.UnreachableHint)"
+    return [pscustomobject]@{
+      Computer   = $target
+      Level      = 'failure'
+      Hash       = '00000000'
+      Suppressed = $false
+      Message    = "Target is unreachable$($Run.UnreachableHint)"
+      Comment    = ''
+      Emitter    = $null
+    }
+  }
+
+  $session = $null
+  try {
+    $session = New-PSSession -ComputerName $target -ErrorAction Stop
+    $remoteExecutionRoot = Invoke-Command -Session $session -ScriptBlock {
+      param($RootDir)
+      $resolvedRootDir = $RootDir
+
+      $currentMainScript = Join-Path (Join-Path $resolvedRootDir 'bin') 'Get-ComputerHealth.ps1'
+      if (-not (Test-Path -LiteralPath $currentMainScript -PathType Leaf) -and ((Split-Path -Leaf $resolvedRootDir) -ieq 'Get-ComputerHealth')) {
+        $legacyRoot = Split-Path -Parent $resolvedRootDir
+        $legacyMainScript = Join-Path (Join-Path $legacyRoot 'bin') 'Get-ComputerHealth.ps1'
+        if (Test-Path -LiteralPath $legacyMainScript -PathType Leaf) {
+          $resolvedRootDir = $legacyRoot
+        }
+      }
+
+      $remoteBinDir = Join-Path $resolvedRootDir 'bin'
+      $remoteTempDir = Join-Path $resolvedRootDir 'temp'
+      if (-not (Test-Path $remoteBinDir)) { New-Item -Path $remoteBinDir  -ItemType Directory -Force | Out-Null }
+      if (-not (Test-Path $remoteTempDir)) { New-Item -Path $remoteTempDir -ItemType Directory -Force | Out-Null }
+      return $resolvedRootDir
+    } -ArgumentList $payload.RootDir
+
+    $remoteEmbeddedVersion = Invoke-Command -Session $session -ScriptBlock {
+      param($ExecutionRoot)
+
+      $remoteMainScriptPath = Join-Path (Join-Path $ExecutionRoot 'bin') 'Get-ComputerHealth.ps1'
+      if (-not (Test-Path -LiteralPath $remoteMainScriptPath -PathType Leaf)) {
+        return ''
+      }
+
       try {
-        Write-Progress -Activity "Checking $target" -Status "Phase #1 (opening PowerShell session)"
-        $session = New-PSSession -ComputerName $target
-
-        Write-Progress -Activity "Checking $target" -Status "Phase #1 (preparing remote folders)"
-        $remoteExecutionRoot = Invoke-Command -Session $session -ScriptBlock {
-          param($RootDir)
-          $resolvedRootDir = $RootDir
-
-          $currentMainScript = Join-Path (Join-Path $resolvedRootDir 'bin') 'Get-ComputerHealth.ps1'
-          if (-not (Test-Path -LiteralPath $currentMainScript -PathType Leaf) -and ((Split-Path -Leaf $resolvedRootDir) -ieq 'Get-ComputerHealth')) {
-            $legacyRoot = Split-Path -Parent $resolvedRootDir
-            $legacyMainScript = Join-Path (Join-Path $legacyRoot 'bin') 'Get-ComputerHealth.ps1'
-            if (Test-Path -LiteralPath $legacyMainScript -PathType Leaf) {
-              $resolvedRootDir = $legacyRoot
-            }
-          }
-
-          $remoteBinDir = Join-Path $resolvedRootDir 'bin'
-          $remoteTempDir = Join-Path $resolvedRootDir 'temp'
-          if (-not (Test-Path $remoteBinDir)) { New-Item -Path $remoteBinDir  -ItemType Directory -Force | Out-Null }
-          if (-not (Test-Path $remoteTempDir)) { New-Item -Path $remoteTempDir -ItemType Directory -Force | Out-Null }
-          return $resolvedRootDir
-        } -ArgumentList $ROOT_DIR
-
-        Write-Progress -Activity "Checking $target" -Status "Phase #1 (reading remote Get-ComputerHealth version)"
-        $remoteEmbeddedVersion = Invoke-Command -Session $session -ScriptBlock {
-          param($ExecutionRoot)
-
-          $remoteMainScriptPath = Join-Path (Join-Path $ExecutionRoot 'bin') 'Get-ComputerHealth.ps1'
-          if (-not (Test-Path -LiteralPath $remoteMainScriptPath -PathType Leaf)) {
-            return ''
-          }
-
-          try {
-            $content = Get-Content -LiteralPath $remoteMainScriptPath -Raw -ErrorAction Stop
-            $match = [regex]::Match($content, '(?m)^\$VERSION\s*=\s*"(?<Version>[^"]+)"')
-            if ($match.Success) {
-              return $match.Groups['Version'].Value
-            }
-          }
-          catch {
-            return ''
-          }
-
-          return ''
-        } -ArgumentList $remoteExecutionRoot
-
-        $skipTargetUpdate = $NoUpdate
-        $pushTargetUpdate = $false
-        if (
-          (-not $skipTargetUpdate) -and
-          (-not [string]::IsNullOrWhiteSpace($localEmbeddedVersion)) -and
-          (-not [string]::IsNullOrWhiteSpace([string]$remoteEmbeddedVersion)) -and
-          ([string]$remoteEmbeddedVersion).Trim() -eq $localEmbeddedVersion
-        ) {
-          $skipTargetUpdate = $true
-          Write-Verbose ("Skipping updater copy/run on {0} because Get-ComputerHealth version {1} already matches local." -f $target, $localEmbeddedVersion)
+        $content = Get-Content -LiteralPath $remoteMainScriptPath -Raw -ErrorAction Stop
+        $match = [regex]::Match($content, '(?m)^\$VERSION\s*=\s*"(?<Version>[^"]+)"')
+        if ($match.Success) {
+          return $match.Groups['Version'].Value
         }
-        elseif ((-not $skipTargetUpdate) -and $controllerCanPushUpdate) {
-          $pushTargetUpdate = $true
-          Write-Verbose ("Pushing validated local update zip to {0} because remote Get-ComputerHealth version '{1}' differs from local version '{2}'." -f $target, ([string]$remoteEmbeddedVersion).Trim(), $localEmbeddedVersion)
-        }
-
-        $localUpdaterPath = $UPDATE_SCRIPT_PATH
-        $remoteUpdaterPath = Join-Path (Join-Path $remoteExecutionRoot 'bin') 'Update-GetHealthCode.ps1'
-
-        if ((-not $skipTargetUpdate) -and (-not (Test-Path -LiteralPath $localUpdaterPath))) {
-          throw "Local updater file not found: $localUpdaterPath"
-        }
-
-        if (-not $skipTargetUpdate) {
-          Write-Progress -Activity "Checking $target" -Status "Phase #1 (copying updater)"
-          Copy-Item -Path $localUpdaterPath -Destination $remoteUpdaterPath -ToSession $session -Force
-        }
-
-        $remoteZipPath = $null
-        if ((-not $skipTargetUpdate) -and $pushTargetUpdate -and $localReleaseZip) {
-          $remoteZipPath = Join-Path (Join-Path $remoteExecutionRoot 'temp') (Split-Path -Path $localReleaseZip -Leaf)
-          Write-Progress -Activity "Checking $target" -Status "Phase #1 (copying update package)"
-          Copy-Item -Path $localReleaseZip -Destination $remoteZipPath -ToSession $session -Force
-        }
-
-        Write-Progress -Activity "Checking $target" -Status "Phase #2 (running remote update and health checks)"
-        $remoteChildHealthParams = Get-ChildHealthInvocationParameters -Hide $Hide -OnlyTheseTests $OnlyTheseTests -ExcludeTests $ExcludeTests -WhitelistSigs $WhitelistSigs -IReallyWantToRunTestsThatChangeState:$IReallyWantToRunTestsThatChangeState -SkipSlowTests:$SkipSlowTests -SkipPolicyTests:$SkipPolicyTests -SkipNonEssentialTests:$SkipNonEssentialTests -RunWithoutElevation:$RunWithoutElevation -IpsOfAllDcs $IpsOfAllDcs
-        $remoteExecutionPayload = @{
-          RootDir = $remoteExecutionRoot
-          WrapperState = @{
-            NoUpdate                  = $skipTargetUpdate
-            PushUpdate                = $pushTargetUpdate
-            UpdateZipPath             = $remoteZipPath
-            UpdateZipVersion          = $localReleaseZipVersion
-            ShowAsPostponedWindowDays = $SHOW_AS_POSTPONED_WINDOW_DAYS
-          }
-          ChildHealthParams = $remoteChildHealthParams
-        }
-        $output = Invoke-Command -Session $session -ScriptBlock $healthCheckBlock -ArgumentList $remoteExecutionPayload
       }
       catch {
-        $comment = (($_ | Out-String).Trim())
-        $null = Log-failure "Failed running update/health scripts on target $target"
-        Write-Host -ForegroundColor Red ("  FAILURE: Failed running update/health scripts on target {0}" -f $target)
-        if (-not [string]::IsNullOrWhiteSpace($comment)) {
-          Write-Host -ForegroundColor DarkGray ("  #       {0}" -f ($comment -replace "(`r`n|`n|`r)", "`n  #       "))
-        }
-        $all_messages += [pscustomobject]@{
-          Computer   = $target
-          Level      = 'failure'
-          Hash       = '00000000'
-          Suppressed = $false
-          Message    = "Failed running update/health scripts"
-          Comment    = $comment
-          Emitter    = $null
-        }
-        continue
+        return ''
       }
-      finally {
-        if ($session) { Remove-PSSession $session }
-      }
+
+      return ''
+    } -ArgumentList $remoteExecutionRoot
+
+    $skipTargetUpdate = $payload.WrapperState.NoUpdate
+    $localEmbeddedVersion = $Run.LocalEmbeddedVersion
+    $pushTargetUpdate = $false
+    if (
+      (-not $skipTargetUpdate) -and
+      (-not [string]::IsNullOrWhiteSpace($localEmbeddedVersion)) -and
+      (-not [string]::IsNullOrWhiteSpace([string]$remoteEmbeddedVersion)) -and
+      ([string]$remoteEmbeddedVersion).Trim() -eq $localEmbeddedVersion
+    ) {
+      $skipTargetUpdate = $true
+      Write-Verbose ("Skipping updater copy/run on {0} because Get-ComputerHealth version {1} already matches local." -f $target, $localEmbeddedVersion)
     }
-    else {
-      if ($target -in $domainServers) {
-        $comment = " (either it is down or you have a stale entry in your AD)"
+    elseif ((-not $skipTargetUpdate) -and $Run.ControllerCanPushUpdate) {
+      $pushTargetUpdate = $true
+      Write-Verbose ("Pushing validated local update zip to {0} because remote Get-ComputerHealth version '{1}' differs from local version '{2}'." -f $target, ([string]$remoteEmbeddedVersion).Trim(), $localEmbeddedVersion)
+    }
+
+    $localUpdaterPath = $Run.UpdateScriptPath
+    $remoteUpdaterPath = Join-Path (Join-Path $remoteExecutionRoot 'bin') 'Update-GetHealthCode.ps1'
+
+    if ((-not $skipTargetUpdate) -and (-not (Test-Path -LiteralPath $localUpdaterPath))) {
+      throw "Local updater file not found: $localUpdaterPath"
+    }
+
+    if (-not $skipTargetUpdate) {
+      Copy-Item -Path $localUpdaterPath -Destination $remoteUpdaterPath -ToSession $session -Force
+    }
+
+    $remoteZipPath = $null
+    $localReleaseZip = $payload.WrapperState.UpdateZipPath
+    if ((-not $skipTargetUpdate) -and $pushTargetUpdate -and $localReleaseZip) {
+      $remoteZipPath = Join-Path (Join-Path $remoteExecutionRoot 'temp') (Split-Path -Path $localReleaseZip -Leaf)
+      Copy-Item -Path $localReleaseZip -Destination $remoteZipPath -ToSession $session -Force
+    }
+
+    $payload.RootDir = $remoteExecutionRoot
+    $payload.WrapperState.NoUpdate = $skipTargetUpdate
+    $payload.WrapperState.PushUpdate = $pushTargetUpdate
+    $payload.WrapperState.UpdateZipPath = $remoteZipPath
+    Invoke-Command -Session $session -ScriptBlock $healthCheckBlock -ArgumentList $payload
+  }
+  finally {
+    if ($session) { Remove-PSSession $session }
+  }
+}
+
+$all_messages = @()
+$computerWorker = @{}
+$computerTimeout = [timespan]::FromMinutes(60)
+$childHealthParams = Get-ChildHealthInvocationParameters -Hide $Hide -OnlyTheseTests $OnlyTheseTests -ExcludeTests $ExcludeTests -WhitelistSigs $WhitelistSigs -IReallyWantToRunTestsThatChangeState:$IReallyWantToRunTestsThatChangeState -SkipSlowTests:$SkipSlowTests -SkipPolicyTests:$SkipPolicyTests -SkipNonEssentialTests:$SkipNonEssentialTests -RunWithoutElevation:$RunWithoutElevation -IpsOfAllDcs $IpsOfAllDcs
+Write-host "`n`n`n"
+try {
+  foreach ($target in $targets) {
+    Write-Progress -Activity "Checking $target" -Status 'Running update and health checks'
+    if ($targets.Count -gt 1) {
+      Write-Host ""
+      Write-Host -ForegroundColor DarkGray "Checking " -NoNewline
+      Write-Host -ForegroundColor Cyan "$target" -NoNewline
+      Write-Host -ForegroundColor DarkGray " at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+    }
+
+    $run = @{
+      Target = $target
+      Location = (Get-Location).Path
+      HealthCheckSource = $healthCheckBlock.ToString()
+      UpdateScriptPath = $UPDATE_SCRIPT_PATH
+      LocalEmbeddedVersion = $localEmbeddedVersion
+      LocalUpdateAlreadyRan = $localUpdateAlreadyRan
+      ControllerCanPushUpdate = $controllerCanPushUpdate
+      UnreachableHint = if ($target -in $domainServers) {
+        ' (either it is down or you have a stale entry in your AD)'
       }
       else {
-        $comment = " (are you sure a computer with that name exists?)"
+        ' (are you sure a computer with that name exists?)'
       }
-      $null = Log-failure "Target $target is unreachable $comment"
-      $all_messages += [pscustomobject]@{
-        Computer   = $target
-        Level      = 'failure'
-        Hash       = '00000000'
-        Suppressed = $false
-        Message    = "Target is unreachable $comment"
-        Comment    = ""
-        Emitter    = $null
+      Payload = @{
+        RootDir = $ROOT_DIR
+        WrapperState = @{
+          NoUpdate                  = [bool]$NoUpdate
+          PushUpdate                = [bool]$PushUpdate
+          UpdateZipPath             = $localReleaseZip
+          UpdateZipVersion          = $localReleaseZipVersion
+          ShowAsPostponedWindowDays = $SHOW_AS_POSTPONED_WINDOW_DAYS
+        }
+        ChildHealthParams = $childHealthParams
       }
-      continue
+    }
+
+    $timeoutMessage = "Health check for '$target' timed out after $($computerTimeout.TotalMinutes) minutes."
+    try {
+      $all_messages += Invoke-HealthWorker -Worker $computerWorker -Command $computerCheckBlock -Arguments @($run) -Timeout $computerTimeout -TimeoutMessage $timeoutMessage
+    }
+    catch {
+      if ($_.Exception -is [System.TimeoutException]) {
+        $failure = Log-Failure $_.Exception.Message
+      }
+      else {
+        $failure = Log-Failure "Failed running update/health scripts on target $target" -Comment (($_ | Out-String).Trim())
+      }
+      $failure.Computer = $target
+      $all_messages += $failure
+    }
+    finally {
+      Write-Progress -Activity "Checking $target" -Completed
     }
   }
-
-  $all_messages += $output
-  Write-Progress -Activity "Checking $target" -Completed
+}
+finally {
+  Stop-HealthTestWorker -Worker $computerWorker
 }
 
 $dfsrDomains = @($all_messages | Where-Object { $_ -and $_.PSObject.Properties['DfsrBacklogDomain'] } |

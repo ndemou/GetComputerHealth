@@ -25,6 +25,11 @@ Describe 'Invoke-HealthTest output stream comment capture' {
       if ($String.Length -le $Count) { return $String }
       return $String.Substring(0, $Count)
     }
+
+    function Invoke-TimedHealthTest {
+      param($Worker, $Target, [switch]$Slow, $Domain)
+      & $Target 3>&1
+    }
   }
 
   BeforeEach {
@@ -39,6 +44,7 @@ Describe 'Invoke-HealthTest output stream comment capture' {
       [pscustomobject]@{
         TestName = ($FunctionName -replace '^HealthTest-', '')
         Tags = @()
+        IsSlowTest = $false
       }
     }
 

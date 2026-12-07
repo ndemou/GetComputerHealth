@@ -1,0 +1,3 @@
+<!-- tat-metadata: {"version":2,"created_at":"2026-12-07T07:26:29.730Z","completions":[]} -->
+
+Evaluate three runtime tiers with 1-, 5-, and 15-minute limits. Use observed runtimes on representative hosts to choose thresholds and classify built-in health tests. Define the default for unmarked and custom tests, migration from the current slow marker, and how -SkipSlowTests should treat each tier. Document the decision and verify timeout reporting and skip behavior if the tiers are adopted.
