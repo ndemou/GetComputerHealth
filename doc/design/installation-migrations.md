@@ -3,6 +3,39 @@
 
 For the full documentation routing table, see [`README.md`](../README.md).
 
+## Local update flow
+
+An interactive command, a scheduled task, or a site-specific wrapper can start an update. A monitoring run also checks for an update before running health tests when updates are enabled.
+
+```text
+PowerShell host (interactive or scheduled)
+|-- Direct update
+|   `-- Update-GetHealthCode.ps1 [same process]
+|       |-- Resolve the target release from GitHub or a supplied ZIP
+|       |-- Stage and extract the package if an update is needed
+|       |-- Apply pending disk-format migrations in version order
+|       |   |-- Back up the folders declared by each migration
+|       |   |-- powershell.exe -> migrate-to-version-<major>.ps1 [child process]
+|       |   |   `-- Apply changes, then return an exit code and updater path
+|       |   `-- Record the resulting on-disk format
+|       |-- If the updater changed, replace it and invoke the new copy
+|       |   `-- Update-GetHealthCode.ps1 [same process, one rerun]
+|       |-- Install the remaining release files
+|       `-- Record the installed release marker after installation succeeds
+`-- Monitoring run, when requested
+    `-- Invoke-GetComputerHealth.ps1 [same process]
+        |-- Check for a local update (using the updater flow above)
+        |-- Invoke the updated launcher once if the installed version changed
+        |-- If the local computer is a target
+        |   `-- PowerShell computer worker [child process]
+        |       `-- Get-ComputerHealth.ps1
+        |           `-- PowerShell test worker [child process]
+        |               `-- Run the selected tests and any tools they launch
+        `-- Generate the report and call Send-Message.ps1 if email is enabled
+```
+
+If a migration returns a different existing updater path, the current updater calls that script to continue from the new location. The [launcher execution flow](invoke-getcomputerhealth-flow.md) describes the monitoring and reporting steps.
+
 ## What is an On-Disk Format Migration
 
 Sometimes a new version needs more than the expected code changes in `.\bin`. It may also need to work with:

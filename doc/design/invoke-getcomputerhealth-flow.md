@@ -62,6 +62,7 @@ A typical invocation follows this flow:
    - It resolves the postponed-suppression display window. Domain-controller IPs are resolved after logging starts, and email settings are read when reports are prepared.
 
 3. **Check for an update**
+   - The [local update flow](installation-migrations.md#local-update-flow) shows the updater handoff, migration subprocesses, and the health-check workers.
    - Unless update behavior is disabled, the wrapper runs the updater before health checks.
    - If the installed script version changes, the wrapper invokes its updated file once in the same PowerShell process so the rest of the run uses the updated code.
    - After that invocation returns, the original invocation returns without performing a second health scan or sending a second report.
