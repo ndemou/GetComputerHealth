@@ -525,7 +525,6 @@ function Resolve-ServiceExecutable {
     }
   }
 
-  # (payload logic unchanged from your version)
   $payloadType='Unknown'; $payloadPath=$null; $payloadDetails=$null
   if ($launcherPath) {
     $launcherLeaf = [IO.Path]::GetFileName($launcherPath)
@@ -672,7 +671,7 @@ function Resolve-ExecutablePath {
     if (Test-HasInvalidPathChars $s) { return $null }
     $isRooted=$false
     try { $isRooted=[IO.Path]::IsPathRooted($s) } catch { $isRooted=$false }
-    if(-not $isRooted){ return $null }  # <-- your requirement: refuse relative path-like inputs
+    if(-not $isRooted){ return $null }  # Never search PATH for a relative file path.
   }
 
   $sys32  = [Environment]::SystemDirectory
