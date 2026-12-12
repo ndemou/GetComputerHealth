@@ -196,6 +196,10 @@ What it does:
 - loads code from [`health-tests/helper-regarding-service-and-executable-resolution.ps1`](../../health-tests/helper-regarding-service-and-executable-resolution.ps1)
 - enumerates real Windows services with `Get-CimInstance Win32_Service`
 - checks whether service executable paths can be resolved correctly on the current machine
+- warns when a specific local executable or DLL is confirmed missing, with the service name and file path
+- checks the registry ImagePath if CIM omits the service command
+- warns and skips a service when a second registry read confirms the runner lacks access
+- fails on unresolved or ambiguous paths, other lookup errors and resolver exceptions
 
 Use it when:
 

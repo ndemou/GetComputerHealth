@@ -420,9 +420,12 @@ function Get-ServiceDllFromReg {
 
   foreach($c in $candidates){
     try{
-      $v=(Get-ItemProperty -Path $c.Path -Name $c.Name -ErrorAction SilentlyContinue).($c.Name)
+      $v=(Get-ItemProperty -LiteralPath $c.Path -Name $c.Name -ErrorAction Stop).($c.Name)
       if($v){ return [pscustomobject]@{ Value=$v; Where="$($c.Path)\$($c.Name)" } }
-    } catch {}
+    } catch {
+      # A missing key or value is normal while checking alternative locations.
+      if ($_.CategoryInfo.Category -notin 'ObjectNotFound','InvalidArgument') { throw }
+    }
   }
 
   $null
@@ -577,6 +580,7 @@ function Resolve-ServiceExecutable {
       $payloadType='Exe'; $payloadPath=$launcherPath
     }
   } else {
+    $payloadDetails = [pscustomobject]@{ LauncherToken = $launcherToken }
     $warnings.Add("Launcher executable could not be resolved from LaunchCommand.")
   }
 
@@ -817,6 +821,35 @@ function Get-ServicePolicyFingerprint {
   }
 }
 
+function Get-MissingServiceFile {
+  param($Result)
+
+  # SearchPathW cannot distinguish a missing file from a failed lookup.
+  # Only diagnose an explicit path that Windows confirms is missing.
+  if ($null -eq $Result -or $Result.PayloadPath -or -not $Result.PayloadDetails) { return }
+  switch ($Result.PayloadType) {
+    'DllViaSvchost' { $path = $Result.PayloadDetails.ServiceDll }
+    'DllViaRundll32' { $path = $Result.PayloadDetails.DllToken }
+    'Unknown' {
+      $path = $Result.PayloadDetails.LauncherToken
+      if ($path -notmatch '\.(exe|sys)$') { return }
+    }
+    default { return }
+  }
+
+  if (-not $path) { return }
+  $path = Normalize-CommandText $path
+  if ($path -notmatch '^[A-Za-z]:\\' -or $path -match '%' -or (Test-HasInvalidPathChars $path)) { return }
+  if ($path -notmatch '\.(exe|sys|dll|cpl)$' -or -not [IO.Directory]::Exists([IO.Path]::GetPathRoot($path))) { return }
+
+  # Let the caller distinguish access errors from other lookup errors.
+  try {
+    $null = [IO.File]::GetAttributes($path)
+  } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+    return $path
+  }
+}
+
 function Get-ServiceVendors {
 <#
 .SYNOPSIS
@@ -825,51 +858,68 @@ Lists all Windows services along with their executable paths and vendor informat
 .DESCRIPTION
 Enumerates all services on the system using Win32_Service, resolves each service's executable path from its PathName,
 and inspects the executable's Authenticode signature to extract the vendor/publisher name.
-Also emits failures if the executable is missing.
-Returns a list of objects with ServiceName, Vendor, and ExePath properties.
+PathIssue is empty for resolved files, or MissingFile, UnresolvedPath, AccessDenied
+or ResolutionError. MissingPath is populated only for confirmed missing files.
+
+.PARAMETER SkipVendorLookup
+Skip signature and hash checks when only service state and path health are needed.
 #>
 
   [CmdletBinding()]
   [OutputType([pscustomobject])]
-  param()
+  param([switch]$SkipVendorLookup)
 
-  $services = Get-CimInstance Win32_Service | Select-Object Name,PathName,DisplayName,ServiceType,State,StartMode,DelayedAutoStart,ExitCode
+  $services = Get-CimInstance Win32_Service -ErrorAction Stop |
+    Select-Object Name,PathName,DisplayName,ServiceType,State,StartMode,DelayedAutoStart,ExitCode
 
   foreach($s in $services){
-    $ExceptionsThrown = ""
+    $issue = $null
+    $missing = $null
+    $errorText = ''
     $exe = $null
-    $payloadType = $null
-    $launcherExe = $null
-    $launcherArgs = $null
-    $resolutionWarnings = @()
+    $rse = $null
     try {
-        $rse = Resolve-ServiceExecutable $s.PathName $s.Name
-        if (-not ($null -eq $rse)) {
-          $exe = $rse.PayloadPath
-          $payloadType = $rse.PayloadType
-          $launcherExe = $rse.LauncherExe
-          $launcherArgs = $rse.LauncherArgs
-          $resolutionWarnings = @($rse.Warnings)
+      # CIM can omit the command for protected services even when ImagePath is readable.
+      if ([string]::IsNullOrWhiteSpace($s.PathName)) {
+        $key = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\$($s.Name)"
+        $s.PathName = (Get-ItemProperty -LiteralPath $key -ErrorAction Stop).ImagePath
+      }
+      if (-not [string]::IsNullOrWhiteSpace($s.PathName)) {
+        $rse = Resolve-ServiceExecutable -LaunchCommand $s.PathName -ServiceName $s.Name
+      }
+      if ($rse) { $exe = $rse.PayloadPath }
+      if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf -ErrorAction Stop)) {
+        $missing = Get-MissingServiceFile $rse
+        if ($missing) {
+          $issue = 'MissingFile'
+          $errorText = "Missing service file: $missing"
+        } else {
+          $issue = 'UnresolvedPath'
+          $errorText = 'Could not determine an existing service executable or DLL.'
         }
+      }
     } catch {
-        $ExceptionsThrown += "[Get-ServiceVendors] Resolve failed for service [$($s.Name)]: $($_.Exception.Message)."
+      $issue = 'ResolutionError'
+      if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException] -or
+          $_.Exception.GetBaseException() -is [Security.SecurityException] -or
+          $_.CategoryInfo.Category -eq 'PermissionDenied') {
+        $issue = 'AccessDenied'
+      }
+      $errorText = $_.Exception.Message
     }
-    if([string]::IsNullOrWhiteSpace($exe)){ $exe = $null }
 
     $vendor = $null
     $exeSHA256 = $null
     $signatureStatus = $null
     $codeIdentityType = 'Unknown'
     $codeIdentityValue = $null
-    if($exe -and (Test-Path -LiteralPath $exe)){
+    if (-not $SkipVendorLookup -and -not $issue) {
       $r = Get-ExeVendor -Exe $exe
       $vendor = $r.Vendor
       $exeSHA256 = $r.ExeSHA256
       $signatureStatus = $r.SignatureStatus
       $codeIdentityType = $r.CodeIdentityType
       $codeIdentityValue = $r.CodeIdentityValue
-    } else {
-      $ExceptionsThrown += "Service $($s.Name) points to missing executable. Exe='$exe' PathName='$($s.PathName)'."
     }
 
     [pscustomobject]@{
@@ -887,11 +937,13 @@ Returns a list of objects with ServiceName, Vendor, and ExePath properties.
       DelayedAutoStart = $s.DelayedAutoStart
       ExitCode = $s.ExitCode
       PathName = $s.PathName
-      PayloadType = $payloadType
-      LauncherExe = $launcherExe
-      LauncherArgs = $launcherArgs
-      ResolutionWarnings = @($resolutionWarnings)
-      ExceptionsThrown  = $ExceptionsThrown
+      PayloadType = $(if ($rse) { $rse.PayloadType })
+      LauncherExe = $(if ($rse) { $rse.LauncherExe })
+      LauncherArgs = $(if ($rse) { $rse.LauncherArgs })
+      ResolutionWarnings = @(if ($rse) { $rse.Warnings })
+      PathIssue = $issue
+      MissingPath = $missing
+      ExceptionsThrown = $errorText
     }
   }
 }

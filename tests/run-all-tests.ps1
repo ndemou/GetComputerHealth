@@ -148,41 +148,33 @@ function Test-ResolveServiceExecutable {
     return $true
   }
 
-  $return = $true
-
-  echo "Testing Resolve-ServiceExecutable"
-  Get-CimInstance Win32_Service | Select-Object Name,PathName,DisplayName | ForEach-Object {
-    $pn = $_.PathName
-    $sn = $_.Name
-
-    if ([string]::IsNullOrWhiteSpace($pn)) {
-      if ($Detailed) {
-        Write-Host "Skipping service with empty PathName: $sn" -ForegroundColor DarkGray
+  $passed = $true
+  Write-Host "Testing Resolve-ServiceExecutable"
+  foreach ($service in Get-ServiceVendors -SkipVendorLookup) {
+    $sn = $service.ServiceName
+    # A restricted registry key can prevent a non-admin test runner from
+    # verifying the payload. Only skip when an independent read also fails.
+    if ($service.PathIssue -eq 'AccessDenied') {
+      $key = "Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\$sn"
+      if ($service.PathName) { $key += '\Parameters' }
+      try {
+        $null = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+      } catch [UnauthorizedAccessException], [Security.SecurityException] {
+        Write-Warning "Skipping service '$sn' because the runner cannot read $key."
+        continue
+      } catch {
+        # Other errors do not establish that the account lacks access.
       }
-      return
     }
 
-    try {
-      $result = Resolve-ServiceExecutable $pn $sn
-      if ($null -eq $result -or $null -eq $result.payloadpath -or (-not (Test-Path $result.payloadpath))) {
-        echo ""
-        echo "Resolve-ServiceExecutable failed to return payloadpath"
-        echo "PathOrName  = ``$pn``"
-        echo "ServiceName = ``$sn``"
-        Resolve-ServiceExecutable $pn $sn -Verbose
-        $return = $false
-      }
-    } catch {
-      echo ""
-      echo "Resolve-ServiceExecutable threw unexpectedly"
-      echo "PathOrName  = ``$pn``"
-      echo "ServiceName = ``$sn``"
-      echo "Error       = ``$($_.Exception.Message)``"
-      $return = $false
+    if ($service.PathIssue -eq 'MissingFile') {
+      Write-Warning "Service '$sn' references a missing file: $($service.MissingPath)"
+    } elseif ($service.PathIssue) {
+      Write-Host "Resolve-ServiceExecutable failed for '$sn' ($($service.PathIssue)). $($service.ExceptionsThrown)" -ForegroundColor Red
+      $passed = $false
     }
   }
-
-  return $return
+  return $passed
 }
 
 function Test-UnitSuite {

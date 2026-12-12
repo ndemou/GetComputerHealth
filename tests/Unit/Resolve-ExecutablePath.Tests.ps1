@@ -1,3 +1,60 @@
+Describe 'Service resolver integration checks' {
+  BeforeAll {
+    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'run-all-tests.ps1')
+    $script:actions = $env:GITHUB_ACTIONS
+    $env:GITHUB_ACTIONS = $null
+    $script:missing = Join-Path $TestDrive 'missing service.exe'
+  }
+
+  AfterAll { $env:GITHUB_ACTIONS = $script:actions }
+
+  BeforeEach {
+    $script:command = '"' + $script:missing + '" -service'
+    Mock Get-CimInstance { [pscustomobject]@{ Name = 'Fixture'; PathName = $script:command } }
+    Mock Write-Warning {}
+    Mock Write-Host {}
+  }
+
+  It 'warns when a quoted executable with arguments is missing' {
+    Test-ResolveServiceExecutable | Should -BeTrue
+    Should -Invoke Write-Warning -Exactly -Times 1 -ParameterFilter { $Message.Contains($script:missing) }
+  }
+
+  It 'reports the missing service DLL even when svchost exists' {
+    $script:command = Join-Path $env:SystemRoot 'System32\svchost.exe -k Fixture'
+    $script:dll = Join-Path $TestDrive 'absent.dll'
+    Mock Get-ServiceDllFromReg { [pscustomobject]@{ Value = $script:dll; Where = 'Fixture' } }
+    Test-ResolveServiceExecutable | Should -BeTrue
+    Should -Invoke Write-Warning -Exactly -Times 1 -ParameterFilter { $Message.Contains($script:dll) }
+  }
+
+  It 'fails if the resolver misses an existing executable' {
+    $script:command = '"' + "$PSHOME\powershell.exe" + '" -service'
+    Mock Resolve-ExecutablePath { $null }
+    Mock Probe-UnquotedServicePath { $null }
+    Test-ResolveServiceExecutable | Should -BeFalse
+  }
+
+  It 'retries an empty CIM command with the registered ImagePath' {
+    $script:command = ''
+    Mock Get-ItemProperty { [pscustomobject]@{ ImagePath = "$PSHOME\powershell.exe" } } -ParameterFilter { $LiteralPath -like '*\Services\Fixture' }
+    Test-ResolveServiceExecutable | Should -BeTrue
+    Should -Invoke Write-Warning -Times 0
+  }
+
+  It 'skips a denied registry read only after confirming the restriction' {
+    Mock Resolve-ServiceExecutable { throw [UnauthorizedAccessException]::new('Denied') }
+    Mock Get-ItemProperty { throw [UnauthorizedAccessException]::new('Denied') }
+    Test-ResolveServiceExecutable | Should -BeTrue
+    Should -Invoke Write-Warning -ParameterFilter { $Message -like 'Skipping service*' }
+  }
+
+  It 'fails on a resolver exception' {
+    Mock Resolve-ServiceExecutable { throw 'Resolver failure' }
+    Test-ResolveServiceExecutable | Should -BeFalse
+  }
+}
+
 Describe 'Resolve-ExecutablePath' {
   BeforeAll {
     . (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'health-tests\helper-regarding-service-and-executable-resolution.ps1')
@@ -257,7 +314,7 @@ Describe 'Resolve-ServiceExecutable' {
         ServiceDll = $script:PayloadDllPath
       }
     } -ParameterFilter {
-      $Path -eq 'Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\SvchostVendorSvc\Parameters' -and
+      $LiteralPath -eq 'Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\SvchostVendorSvc\Parameters' -and
       $Name -eq 'ServiceDll'
     }
 
@@ -293,75 +350,85 @@ Describe 'HealthTest-Services' {
     . (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'health-tests\HealthTest-Services.ps1')
   }
 
-  It 'emits NOTICE when an auto-start service is stopped but last exited normally' {
-    Mock Get-CimInstance {
-      @(
-        [pscustomobject]@{
-          Name = 'FOO'
-          DisplayName = 'Foo Service'
-          State = 'Stopped'
-          StartMode = 'Auto'
-          DelayedAutoStart = $false
-          ExitCode = 0
-        }
-      )
-    } -ParameterFilter { $ClassName -eq 'Win32_Service' -and $Filter -eq "StartMode='Auto' and State!='Running'" }
-
+  BeforeEach {
     Mock Write-Warning {}
-    Mock Get-ServiceVendors { @() }
+    $script:svc = [pscustomobject]@{
+      Name = 'Fixture'
+      DisplayName = 'Fixture Service'
+      StartMode = 'Auto'
+      DelayedAutoStart = $false
+      State = 'Stopped'
+      ExitCode = 0
+      PathName = "$PSHOME\powershell.exe"
+    }
+    Mock Get-CimInstance { $script:svc }
+  }
 
+  It 'reports one <Level> for a missing file on a <Mode> service in state <State>' -ForEach @(
+    @{ Mode = 'Auto'; State = 'Stopped'; Delayed = $false; Level = 'FAILURE' }
+    @{ Mode = 'Auto'; State = 'Stopped'; Delayed = $true; Level = 'FAILURE' }
+    @{ Mode = 'Manual'; State = 'Running'; Delayed = $false; Level = 'FAILURE' }
+    @{ Mode = 'Manual'; State = 'Stopped'; Delayed = $false; Level = 'WARNING' }
+    @{ Mode = 'Disabled'; State = 'Stopped'; Delayed = $false; Level = 'NOTICE' }
+  ) {
+    $script:svc.StartMode = $Mode
+    $script:svc.State = $State
+    $script:svc.DelayedAutoStart = $Delayed
+    $script:svc.PathName = Join-Path $TestDrive 'missing.exe'
     HealthTest-Services
-
-    Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter {
-      $Message -eq "[NOTICE] Service 'FOO' which is set to automatically start, is not running, but its last execution terminated with ExitCode=0(The operation completed successfully.).`nDisplay name: Foo Service, StartMode=Auto, DelayedAutoStart=False, last ExitCode=0(The operation completed successfully.)."
+    Should -Invoke Get-CimInstance -Times 1 -Exactly
+    Should -Invoke Write-Warning -Times 1 -Exactly
+    Should -Invoke Write-Warning -ParameterFilter {
+      $Message.StartsWith("[$Level] Service 'Fixture' MissingFile") -and
+      $Message.Contains($script:svc.PathName) -and $Message.Contains("State=$State")
     }
   }
 
-  It 'keeps FAILURE when an auto-start service is stopped and last exited abnormally' {
-    Mock Get-CimInstance {
-      @(
-        [pscustomobject]@{
-          Name = 'BAR'
-          DisplayName = 'Bar Service'
-          State = 'Stopped'
-          StartMode = 'Auto'
-          DelayedAutoStart = $true
-          ExitCode = 5
-        }
-      )
-    } -ParameterFilter { $ClassName -eq 'Win32_Service' -and $Filter -eq "StartMode='Auto' and State!='Running'" }
-
-    Mock Write-Warning {}
-    Mock Get-ServiceVendors { @() }
-
+  It 'keeps <Level> for an auto-start service with exit code <Code> and a valid path' -ForEach @(
+    @{ Code = 0; Level = 'NOTICE' }
+    @{ Code = 1077; Level = 'NOTICE' }
+    @{ Code = 5; Level = 'FAILURE' }
+  ) {
+    $script:svc.ExitCode = $Code
     HealthTest-Services
-
-    Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter {
-      $Message -eq "[FAILURE] Service 'BAR' which is set to automatically start is not running; alarmingly its last execution terminated abnormally: ExitCode=5(Access is denied.).`nDisplay name: Bar Service, StartMode=Auto, DelayedAutoStart=True, last ExitCode=5(Access is denied.)."
+    Should -Invoke Write-Warning -ParameterFilter {
+      $Message.StartsWith("[$Level] Service 'Fixture'") -and $Message.Contains("ExitCode=$Code(")
     }
   }
 
-  It 'reports broken service executable or payload resolution' {
-    Mock Get-CimInstance {
-      @()
-    } -ParameterFilter { $ClassName -eq 'Win32_Service' -and $Filter -eq "StartMode='Auto' and State!='Running'" }
-
-    Mock Get-ServiceVendors {
-      @(
-        [pscustomobject]@{
-          ServiceName = 'BrokenSvc'
-          ExceptionsThrown = "Service BrokenSvc points to missing executable. Exe='' PathName='C:\Broken\BrokenSvc.exe'."
-        }
-      )
-    }
-
-    Mock Write-Warning {}
-
+  It 'distinguishes access denied from missing files' {
+    Mock Resolve-ServiceExecutable { throw [UnauthorizedAccessException]::new('Denied') }
     HealthTest-Services
+    Should -Invoke Write-Warning -ParameterFilter { $Message.StartsWith("[WARNING] Service 'Fixture' AccessDenied") }
+  }
 
-    Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter {
-      $Message -eq "[FAILURE] Service 'BrokenSvc' has a broken or unresolved executable/payload path.`nError(s): Service BrokenSvc points to missing executable. Exe='' PathName='C:\Broken\BrokenSvc.exe'."
+  It 'preserves an abnormal startup failure when resolution throws' {
+    $script:svc.ExitCode = 5
+    Mock Resolve-ServiceExecutable { throw 'Failed lookup' }
+    HealthTest-Services
+    Should -Invoke Write-Warning -Times 1 -Exactly
+    Should -Invoke Write-Warning -ParameterFilter {
+      $Message.StartsWith("[FAILURE] Service 'Fixture' ResolutionError") -and $Message.Contains('ExitCode=5(')
     }
+  }
+
+  It 'reports an ambiguous command without claiming a missing file' {
+    $script:svc.PathName = 'unknown-service-command -arg'
+    HealthTest-Services
+    Should -Invoke Write-Warning -ParameterFilter { $Message.StartsWith("[WARNING] Service 'Fixture' UnresolvedPath") }
+  }
+
+  It 'does not pass an empty inventory' {
+    Mock Get-CimInstance { @() }
+    HealthTest-Services
+    Should -Invoke Write-Warning -ParameterFilter { $Message.StartsWith('[FAILURE]') }
+  }
+
+  It 'passes a healthy service without inspecting signatures' {
+    $script:svc.State = 'Running'
+    Mock Get-ExeVendor { throw 'Unexpected signature check' }
+    HealthTest-Services
+    Should -Invoke Write-Warning -ParameterFilter { $Message.StartsWith('[PASS]') }
   }
 }
 

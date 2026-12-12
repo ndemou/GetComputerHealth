@@ -69,45 +69,43 @@ Uses: Win32_Service, Get-ServiceVendors.
     # The regex below is more powerful but more difficult to update correctly.
     $SERVICES_THAT_ARE_OFTEN_STOPPED_REGEX = '^(GoogleUpdaterInternalService[0-9.]+|GoogleUpdaterService[0-9.]+)$'
 
-    $not_started_services = (Get-CimInstance Win32_Service -Filter "StartMode='Auto' and State!='Running'" |
-        select Name,DisplayName,State,StartMode,DelayedAutoStart,ExitCode)
-
-    if ($not_started_services) {
-        $not_started_services | %{
-            # TODO: consider exitcode 1077 practicly equivalent to 0 (no problem)
-            # 1077 = No attempts to start the service have been made since the last boot.
-            $exitCodeMeaning = Get-ServiceExitCodeMessage $_.ExitCode
-            $serviceInListOfOftenStoped = (
-                ($_.name -in $SERVICES_THAT_ARE_OFTEN_STOPPED) -or
-                ($_.name -match $SERVICES_THAT_ARE_OFTEN_STOPPED_REGEX)
-            )
-            if ($serviceInListOfOftenStoped -and ($_.ExitCode -in (0,1077))) {
-                    $hadIssue = $true
-                    Write-Warning "[info] This service is stoped but its last execution terminated NORMALY and it's one of the services that are often stopped: Service '$($_.Name)', StartMode=$($_.StartMode), DelayedAutoStart=$($_.DelayedAutoStart), last ExitCode=$($_.ExitCode)($exitCodeMeaning)."} else {
-                if ($_.ExitCode  -in (0,1077)) {
-                    # Use NOTICE here, even though it is noisier than INFO, because a service
-                    # that stays stopped after restart should remain visible instead of being suppressed.
-                    $hadIssue = $true
-                    Write-Warning "[NOTICE] Service '$($_.Name)' which is set to automatically start, is not running, but its last execution terminated with ExitCode=$($_.ExitCode)($exitCodeMeaning).`nDisplay name: $($_.DisplayName), StartMode=$($_.StartMode), DelayedAutoStart=$($_.DelayedAutoStart), last ExitCode=$($_.ExitCode)($exitCodeMeaning)."
-                } else {
-                    $hadIssue = $true
-                    Write-Warning "[FAILURE] Service '$($_.Name)' which is set to automatically start is not running; alarmingly its last execution terminated abnormally: ExitCode=$($_.ExitCode)($exitCodeMeaning).`nDisplay name: $($_.DisplayName), StartMode=$($_.StartMode), DelayedAutoStart=$($_.DelayedAutoStart), last ExitCode=$($_.ExitCode)($exitCodeMeaning)."
-                }
-            }
-        }
+    try {
+        $services = @(Get-ServiceVendors -SkipVendorLookup)
+        if (-not $services.Count) { throw 'The service inventory is empty.' }
+    } catch {
+        Write-Warning "[FAILURE] Could not inspect Windows services: $($_.Exception.Message)"
+        return
     }
 
-    try {
-        $services = @(Get-ServiceVendors)
-        foreach ($service in $services) {
-            if ([string]::IsNullOrWhiteSpace([string]$service.ExceptionsThrown)) { continue }
+    foreach ($service in $services) {
+        $name = $service.ServiceName
+        $autoStopped = $service.StartMode -eq 'Auto' -and $service.State -ne 'Running'
+        if (-not $autoStopped -and -not $service.PathIssue) { continue }
 
-            $hadIssue = $true
-            Write-Warning "[FAILURE] Service '$($service.ServiceName)' has a broken or unresolved executable/payload path.`nError(s): $($service.ExceptionsThrown)"
-        }
-    } catch {
         $hadIssue = $true
-        Write-Warning "[FAILURE] Could not inspect service executable/payload paths: $($_.Exception.Message)"
+        $exitCode = $service.ExitCode
+        $exitMeaning = Get-ServiceExitCodeMessage $exitCode
+        $details = "Display name: $($service.DisplayName), StartMode=$($service.StartMode), DelayedAutoStart=$($service.DelayedAutoStart), State=$($service.State), last ExitCode=$exitCode($exitMeaning)."
+
+        if ($service.PathIssue) {
+            $level = 'WARNING'
+            if ($service.PathIssue -eq 'MissingFile') {
+                if ($service.State -eq 'Running' -or $service.StartMode -eq 'Auto') {
+                    $level = 'FAILURE'
+                } elseif ($service.StartMode -eq 'Disabled') {
+                    $level = 'NOTICE'
+                }
+            }
+            # A lookup problem must not hide an independent startup failure.
+            if ($autoStopped -and $exitCode -notin 0,1077) { $level = 'FAILURE' }
+            Write-Warning "[$level] Service '$name' $($service.PathIssue) - $($service.ExceptionsThrown)`n$details"
+        } elseif ($exitCode -notin 0,1077) {
+            Write-Warning "[FAILURE] Service '$name' which is set to automatically start is not running; alarmingly its last execution terminated abnormally: ExitCode=$exitCode($exitMeaning).`n$details"
+        } elseif ($name -in $SERVICES_THAT_ARE_OFTEN_STOPPED -or $name -match $SERVICES_THAT_ARE_OFTEN_STOPPED_REGEX) {
+            Write-Warning "[INFO] Service '$name' is often stopped and has no abnormal exit code.`n$details"
+        } else {
+            Write-Warning "[NOTICE] Service '$name' which is set to automatically start, is not running, but its last execution terminated with ExitCode=$exitCode($exitMeaning).`n$details"
+        }
     }
 
     if (-not $hadIssue) {
