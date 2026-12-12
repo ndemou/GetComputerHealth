@@ -5,6 +5,8 @@ Creates and publishes a new GetComputerHealth GitHub release.
 .DESCRIPTION
 Performs the repository release flow end to end:
 - syncs `main` with `origin`
+- checks shared functions in Get-ComputerHealth.ps1, Invoke-GetComputerHealth.ps1
+  and Update-GetHealthCode.ps1 against the scripts checkout
 - bumps the embedded semantic version in `Get-ComputerHealth.ps1`
 - runs the standard unit and smoke test wrappers unless `-SkipTests` is used
 - builds a versioned release zip with the expected top-level folder shape
@@ -16,6 +18,10 @@ A full release can take several minutes because the smoke and installer checks a
 
 .PARAMETER Part
 Semantic version part to increment. Defaults to `Minor`.
+
+.PARAMETER ScriptsRepoRoot
+Path to the trusted ndemou/scripts checkout containing release/common-functions.ps1.
+Defaults to a sibling named scripts. The check also runs with -SkipTests.
 
 .PARAMETER SkipTests
 Skips the unit and smoke test wrappers during release. The release zip installation
@@ -35,7 +41,9 @@ param(
   [ValidateSet('Major','Minor','Patch')]
   [string]$Part = 'Minor',
 
-  [switch]$SkipTests
+  [switch]$SkipTests,
+
+  [string]$ScriptsRepoRoot
 )
 
 Set-StrictMode -Version Latest
@@ -221,6 +229,10 @@ function Test-ReleaseZipInstall {
 }
 
 $repoRoot = Get-RepoRoot
+if (-not $ScriptsRepoRoot) {
+  $ScriptsRepoRoot = Join-Path (Split-Path -Parent $repoRoot) 'scripts'
+}
+$ScriptsRepoRoot = (Resolve-Path -LiteralPath $ScriptsRepoRoot).ProviderPath
 Set-Location $repoRoot
 
 Assert-CommandAvailable -Name 'git'
@@ -249,6 +261,10 @@ Assert-NativeCommandSucceeded -Operation 'Fetching origin and tags' -ExitCode $L
 Write-Step 'Rebasing local main onto origin/main'
 git pull --rebase origin main | Out-Host
 Assert-NativeCommandSucceeded -Operation 'Rebasing local main onto origin/main' -ExitCode $LASTEXITCODE
+
+Write-Step 'Checking shared functions in the health checker, launcher and updater'
+$syncScript = Join-Path $ScriptsRepoRoot 'release\Sync-EmbeddedFunctions.ps1'
+& $syncScript -Check -UpdaterOnly -GetComputerHealthRoot $repoRoot
 
 $embeddedVersion = Get-EmbeddedVersion -Path $versionScriptPath
 $latestTagVersion = Get-LatestSemanticTagVersion
