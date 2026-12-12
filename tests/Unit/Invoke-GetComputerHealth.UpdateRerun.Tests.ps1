@@ -52,7 +52,9 @@ Describe 'Invoke-GetComputerHealth update rerun handling' {
     $script:ScriptText | Should -Match 'SuppressSigs\s*=\s*@\(\$WhitelistSigs\)'
     $script:ScriptText | Should -Match 'RunWithoutElevation\s*=\s*\[bool\]\$RunWithoutElevation'
     $script:ScriptText | Should -Match 'if \(\$IReallyWantToRunTestsThatChangeState\) \{\s*\$childParams\[''IReallyWantToRunTestsThatChangeState''\] = \$true'
-    @([regex]::Matches($script:ScriptText, 'Get-ChildHealthInvocationParameters[^\r\n]+-IReallyWantToRunTestsThatChangeState:\$IReallyWantToRunTestsThatChangeState')).Count | Should -Be 2
+    # A single set of child parameters now feeds both local and remote workers.
+    $script:ScriptText | Should -Match '\$childHealthParams = Get-ChildHealthInvocationParameters[^\r\n]+-IReallyWantToRunTestsThatChangeState:\$IReallyWantToRunTestsThatChangeState'
+    $script:ScriptText | Should -Match 'ChildHealthParams = \$childHealthParams'
     $script:ScriptText | Should -Not -Match '@getHealthParams @PassThruArgs'
   }
 
@@ -75,23 +77,25 @@ Describe 'Invoke-GetComputerHealth update rerun handling' {
   }
 
   It 'invokes the local health-check block with a single payload object' {
-    $script:ScriptText | Should -Match '\$localExecutionPayload = @\{[\s\S]*?WrapperState = @\{[\s\S]*?PushUpdate\s*=\s*\[bool\]\$PushUpdate[\s\S]*?ChildHealthParams = \$localChildHealthParams[\s\S]*?\}'
-    $script:ScriptText | Should -Match '\$output = & \$healthCheckBlock -Payload \$localExecutionPayload'
+    $script:ScriptText | Should -Match 'Payload = @\{\s*PathChecks = \$pathChecks[\s\S]*?WrapperState = @\{[\s\S]*?PushUpdate\s*=\s*\[bool\]\$PushUpdate[\s\S]*?ChildHealthParams = \$childHealthParams'
+    $script:ScriptText | Should -Match '\$payload = \$Run.Payload'
+    $script:ScriptText | Should -Match '& \$healthCheckBlock -Payload \$payload'
   }
 
   It 'checks the remote embedded version before copying and running the updater' {
     $script:ScriptText | Should -Match '\$remoteEmbeddedVersion = Invoke-Command -Session \$session -ScriptBlock \{'
-    $script:ScriptText | Should -Match '\$skipTargetUpdate = \$NoUpdate'
+    $script:ScriptText | Should -Match '\$skipTargetUpdate = \$payload.WrapperState.NoUpdate'
     $script:ScriptText | Should -Match '\$pushTargetUpdate = \$false'
     $script:ScriptText | Should -Match '\(\[string\]\$remoteEmbeddedVersion\)\.Trim\(\) -eq \$localEmbeddedVersion'
-    $script:ScriptText | Should -Match 'elseif \(\(-not \$skipTargetUpdate\) -and \$controllerCanPushUpdate\) \{'
+    $script:ScriptText | Should -Match 'elseif \(\(-not \$skipTargetUpdate\) -and \$Run.ControllerCanPushUpdate\) \{'
     $script:ScriptText | Should -Match 'if \(-not \$skipTargetUpdate\) \{[\s\S]*?Copy-Item -Path \$localUpdaterPath -Destination \$remoteUpdaterPath -ToSession \$session -Force'
     $script:ScriptText | Should -Match 'if \(\(-not \$skipTargetUpdate\) -and \$pushTargetUpdate -and \$localReleaseZip\) \{'
   }
 
   It 'uses a single payload object for remote execution and invokes the child script only via named splatting' {
-    $script:ScriptText | Should -Match '\$remoteExecutionPayload = @\{[\s\S]*?WrapperState = @\{[\s\S]*?PushUpdate\s*=\s*\$pushTargetUpdate[\s\S]*?ChildHealthParams = \$remoteChildHealthParams[\s\S]*?\}'
-    $script:ScriptText | Should -Match 'Invoke-Command -Session \$session -ScriptBlock \$healthCheckBlock -ArgumentList \$remoteExecutionPayload'
+    $script:ScriptText | Should -Match '\$payload.WrapperState.PushUpdate = \$pushTargetUpdate'
+    $script:ScriptText | Should -Match 'Invoke-Command -Session \$session -ScriptBlock \$healthCheckBlock -ArgumentList \$payload'
+    $script:ScriptText | Should -Match 'Assert-HealthScriptPath \$getHealthScriptPath[\s\S]*?\$healthOutput = & \$getHealthScriptPath'
     $script:ScriptText | Should -Match '\$healthOutput = & \$getHealthScriptPath @childHealthParams 2>&1'
   }
 

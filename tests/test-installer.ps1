@@ -26,12 +26,17 @@ function Invoke-InstallerScenario {
     Assert-CommandAvailable 'robocopy'
     Assert-PathExists -Path $paths.HelperScript -Message "Missing helper script required by installer test: $($paths.HelperScript)"
     Assert-PathExists -Path $paths.UpdateScriptSource -Message "Missing installer script under test: $($paths.UpdateScriptSource)"
-    Assert-DirectoryWritable -Path $paths.ReleaseRoot
     Assert-DirectoryWritable -Path $paths.InstallRoot
 
     . $paths.HelperScript
 
-    Invoke-RobocopyChecked -Source $paths.RepoRoot -Destination $paths.ReleaseRoot -ExcludeDirectories @('.git')
+    # TEMP cannot host admin-protected directories. Prepare an existing
+    # installation tree with empty folders and let the updater supply all files.
+    foreach ($name in 'temp', 'log', 'data') {
+      $null = New-Item -ItemType Directory -Path (Join-Path $runRoot $name)
+    }
+    & robocopy $paths.RepoRoot $paths.InstallRoot /E /XF '*' /XD .git temp /NJH /NJS /NDL /NFL | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "Cannot prepare installer fixture (robocopy exit $LASTEXITCODE)." }
 
     foreach ($zipPath in @($paths.ReleaseZipPath, $paths.ReleaseZipPathVersionless)) {
       if (Test-Path -LiteralPath $zipPath) {
@@ -39,7 +44,7 @@ function Invoke-InstallerScenario {
       }
     }
 
-    New-ZipFromFolder -SourceFolderPath $paths.RepoRoot -DestinationPath $paths.ReleaseZipPath -Exclude @('*.bak','*.tmp','.git') -NoCompression
+    New-ZipFromFolder -SourceFolderPath $paths.RepoRoot -DestinationPath $paths.ReleaseZipPath -Exclude @('*.bak','*.tmp','.git','temp') -NoCompression
 
     if ($UseVersionlessZip) {
       Move-Item -LiteralPath $paths.ReleaseZipPath -Destination $paths.ReleaseZipPathVersionless -Force

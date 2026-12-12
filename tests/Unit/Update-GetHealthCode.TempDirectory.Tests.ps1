@@ -1,5 +1,7 @@
 ﻿Describe 'Update-GetHealthCode temporary directory selection' {
   BeforeAll {
+    # These extracted functions run against Pester's unprivileged TestDrive.
+    $script:healthVerifiedPaths = $null
     $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $scriptPath = Join-Path $repoRoot 'Update-GetHealthCode.ps1'
 
@@ -21,6 +23,7 @@
       'ConvertTo-GchPsd1Text',
       'Write-GchConfigFilesFromInstallConfig',
       'New-UpdateStagingDirectory',
+      'Assert-HealthScriptPath',
       'Get-GchDefaultConfigText',
       'Ensure-GchConfigFile',
       'Read-GchConfigFile',
@@ -65,11 +68,11 @@
     try {
       New-Item -ItemType Directory -Path $tempRoot | Out-Null
       $env:TEMP = $tempRoot
-      $first = New-UpdateStagingDirectory
+      $first = New-UpdateStagingDirectory -Parent $tempRoot
       $firstFile = Join-Path $first 'payload.txt'
       Set-Content -LiteralPath $firstFile -Value 'first update'
 
-      $second = New-UpdateStagingDirectory
+      $second = New-UpdateStagingDirectory -Parent $tempRoot
 
       $second | Should -Not -Be $first
       Split-Path -Parent $second | Should -Be $tempRoot
@@ -95,7 +98,7 @@
     $zipPath = Join-Path $installRoot 'temp\GetComputerHealth-release-v8.0.0-1.zip'
     try {
       $directories = @($tempRoot, $packageContent)
-      $directories += 'bin', 'config', 'data', 'temp' | ForEach-Object { Join-Path $installRoot $_ }
+      $directories += 'bin', 'config', 'data', 'log', 'temp' | ForEach-Object { Join-Path $installRoot $_ }
       New-Item -ItemType Directory -Path $directories -Force | Out-Null
       $env:TEMP = $tempRoot
       Copy-Item -LiteralPath $scriptPath -Destination $installedUpdater

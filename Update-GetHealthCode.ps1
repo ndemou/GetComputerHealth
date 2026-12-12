@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 Installs or updates the GetComputerHealth scripts from a release package.
 
@@ -52,7 +52,8 @@ working directory, then exits. Customize that file and pass its path to -Config.
 
 .PARAMETER ScheduleDailyInvokationAt
 Creates or updates a daily scheduled task for Invoke-GetComputerHealth.ps1
-at the specified 24-hour time in HH:mm format, then exits.
+at the specified 24-hour time in HH:mm format, then exits. The script and
+its parent directories must be protected from untrusted changes.
 
 .EXAMPLE
 .\Update-GetHealthCode.ps1
@@ -185,8 +186,20 @@ function Write-UpdateTiming {
   Write-UpdateEvent ('Timing: {0} took {1:F3} s' -f $Phase, $Timer.Elapsed.TotalSeconds)
 }
 
+#region Generated from scripts/release/common-functions.ps1 - do not edit
 function Quote-Win32Arg {
-  param([AllowNull()][string]$InputString)
+<#
+.DESCRIPTION
+Quotes a string so it can be safely passed as a single argument to a Windows process via CreateProcess, following the exact Win32 command-line parsing rules. It ensures arguments containing spaces, quotes, or trailing backslashes are preserved exactly as intended when reconstructed by the target program.
+
+	'simple'				=> simple
+	'hello world'			=> "hello world"
+	'He said "hello"'		=> "He said \"hello\""
+	'C:\Temp\'				=> "C:\Temp\\"
+	'C:\Path With Spaces\'	=> "C:\Path With Spaces\\"
+	'C:\X\"Y"\Z\'			=> "C:\X\\\"Y\\\"\Z\\"
+#>
+  param([Alias('s')][AllowNull()][string]$InputString)
 
   if ($null -eq $InputString) { return '""' }
   if ($InputString.Length -eq 0) { return '""' }
@@ -235,16 +248,355 @@ function Quote-Win32Arg {
 }
 
 function Join-Win32CommandLine {
-  param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$ArgumentList)
+<#
+.SYNOPSIS
+Constructs a valid Win32 command-line string from a list of arguments.
 
-  $quotedArguments = @()
-  foreach ($argument in $ArgumentList) {
-    $quotedArguments += (Quote-Win32Arg -InputString ([string]$argument))
-  }
-  return ($quotedArguments -join ' ')
+.DESCRIPTION
+Iterates through a collection of arguments, applies Win32 escaping to each (via Quote-Win32Arg), and joins them with spaces. This creates a single string safe for use with APIs like System.Diagnostics.Process or CreateProcess.
+
+    ['git', 'commit', '-m', 'Msg']           => git commit -m Msg
+    ['app.exe', 'C:\Program Files\', '/v']   => app.exe "C:\Program Files\\" /v
+    ['echo', '', 'foo']                      => echo "" foo
+
+.PARAMETER ArgumentList
+The collection of objects (strings) to be joined. Objects are converted to strings before quoting.
+#>
+  param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$ArgumentList)
+  (($ArgumentList | ForEach-Object { Quote-Win32Arg ([string]$_) }) -join ' ')
+}
+
+function Test-ProtectedFilePath {
+    <#
+    .SYNOPSIS
+    Checks that a local NTFS file and its ancestors are protected from untrusted changes.
+    .PARAMETER Path
+    Absolute drive path to an existing file of any type.
+    .PARAMETER AdditionalTrustedSids
+    Owners and writers to trust in addition to SYSTEM, Administrators and TrustedInstaller.
+    .PARAMETER FailureReason
+    Receives the reason for rejection.
+    .PARAMETER AclFailurePath
+    Receives the path with an untrusted owner or unsafe permissions.
+    .PARAMETER Directory
+    Check an existing directory and its ancestors instead of a file.
+    .PARAMETER VerifiedPaths
+    Optional case-sensitive cache for one read-only pass on one computer.
+    Start empty and discard it after installing or replacing files.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory=$true)]
+        [AllowEmptyString()][AllowNull()][string]$Path,
+        [string[]]$AdditionalTrustedSids = @(),
+        [ref]$FailureReason,
+        [ref]$AclFailurePath,
+        [switch]$Directory,
+        [Collections.Generic.HashSet[string]]$VerifiedPaths
+    )
+
+    $ErrorActionPreference = 'Stop'
+    if ($FailureReason) { $FailureReason.Value = $null }
+    if ($AclFailurePath) { $AclFailurePath.Value = $null }
+    try {
+        $trustedSids = @(
+            'S-1-5-18'       # SYSTEM
+            'S-1-5-32-544'   # Administrators
+            'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # TrustedInstaller
+        )
+        foreach ($sid in $AdditionalTrustedSids) {
+            $trustedSids += [Security.Principal.SecurityIdentifier]::new($sid).Value
+        }
+
+        if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+            throw 'Use 64-bit PowerShell to avoid filesystem redirection.'
+        }
+
+        if ($Path -notmatch '^[A-Za-z]:\\' -or
+            $Path.Substring(3) -match '[:/"<>|?*%\x00-\x1f]' -or
+            [IO.Path]::GetFullPath($Path) -ne $Path) {
+            throw "Invalid or unsupported file path: $Path"
+        }
+
+        $parts = @()
+        if ($Path.Length -gt 3) { $parts = $Path.Substring(3).Split([char]'\') }
+        foreach ($part in $parts) {
+            if (-not $part -or $part -match '[. ]$') {
+                throw "Noncanonical file path: $Path"
+            }
+        }
+
+        $root = [IO.Path]::GetPathRoot($Path)
+        # Never share results across different trust policies.
+        if ($AdditionalTrustedSids) { $VerifiedPaths = $null }
+        if ($null -eq $VerifiedPaths -or -not $VerifiedPaths.Contains("D|$root")) {
+            $letter = $root.Substring(0,2)
+            $volumes = @(Get-CimInstance -ClassName Win32_Volume -Filter "DriveLetter='$letter'")
+            if ($volumes.Count -ne 1 -or $volumes[0].DriveType -ne 3 -or $volumes[0].FileSystem -ne 'NTFS') {
+                throw "File must reside on a local fixed NTFS volume: $root"
+            }
+
+            if (-not ('ProtectedFilePathNative' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class ProtectedFilePathNative {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
+    private static extern uint QueryDosDeviceW(string name, StringBuilder target, int capacity);
+    public static string GetTarget(string name) {
+        var buffer = new StringBuilder(32768);
+        if (QueryDosDeviceW(name, buffer, buffer.Capacity) == 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return buffer.ToString().Split('\0')[0];
+    }
+}
+'@
+            }
+
+            $volumeId = $volumes[0].DeviceID
+            if ($volumeId -notmatch '^\\\\\?\\Volume\{[0-9a-f-]{36}\}\\$') {
+                throw "Cannot establish volume identity: $root"
+            }
+
+            $volumeName = $volumeId.Substring(4).TrimEnd([char]'\')
+            $driveTarget = [ProtectedFilePathNative]::GetTarget($letter)
+            $volumeTarget = [ProtectedFilePathNative]::GetTarget($volumeName)
+
+            if ($driveTarget -ne $volumeTarget -or $driveTarget -notmatch '^\\Device\\HarddiskVolume\d+$') {
+                throw "Redirected or substituted drive letter: $letter"
+            }
+        }
+
+        [int]$readOnlyMask = [int]::MinValue -bor 0x201200A9
+
+        $current = $root
+        for ($i = 0; $i -le $parts.Count; $i++) {
+            $isFile = -not $Directory -and $i -eq $parts.Count
+            if ($i -gt 0) { $current = [IO.Path]::Combine($current,$parts[$i-1]) }
+            $key = if ($isFile) { "F|$current" } else { "D|$current" }
+            if ($null -ne $VerifiedPaths -and $VerifiedPaths.Contains($key)) { continue }
+            $attributes = [IO.File]::GetAttributes($current)
+
+            if ($attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+                throw "Unsafe reparse point: $current"
+            }
+            if ($isFile -eq $attributes.HasFlag([IO.FileAttributes]::Directory)) {
+                throw "Unexpected filesystem object type: $current"
+            }
+
+            # Use the filesystem provider on both Windows PowerShell and PowerShell 7.
+            $acl = Get-Acl -LiteralPath ("Microsoft.PowerShell.Core\FileSystem::" + $current)
+            $sd = [Security.AccessControl.RawSecurityDescriptor]::new(
+                $acl.GetSecurityDescriptorBinaryForm(), 0
+            )
+
+            if ($null -eq $sd.Owner -or $sd.Owner.Value -notin $trustedSids) {
+                if ($AclFailurePath) { $AclFailurePath.Value = $current }
+                throw "Untrusted owner: '$current' (SID: $($sd.Owner.Value))"
+            }
+            if ($null -eq $sd.DiscretionaryAcl -or
+                -not $sd.ControlFlags.HasFlag([Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) {
+                throw "Missing or NULL DACL: $current"
+            }
+
+            $allowedMask = $readOnlyMask
+            if ($current -eq $root) { $allowedMask = $allowedMask -bor 0x4 }
+
+            foreach ($ace in $sd.DiscretionaryAcl) {
+                if ($ace.AceFlags.HasFlag([Security.AccessControl.AceFlags]::InheritOnly)) { continue }
+                if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback) {
+                    throw "Unsupported ACL entry in '$current': $($ace.AceType)"
+                }
+                if ($ace.AceQualifier -eq 'AccessDenied') { continue }
+                if ($ace.AceQualifier -ne 'AccessAllowed') {
+                    throw "Unexpected ACL entry in '$current': $($ace.AceType)"
+                }
+
+                $sid = $ace.SecurityIdentifier.Value
+                if ($sid -in $trustedSids) { continue }
+
+                $unsafeRights = $ace.AccessMask -band (-bnot $allowedMask)
+                if ($unsafeRights) {
+                    if ($AclFailurePath) { $AclFailurePath.Value = $current }
+                    $rights = [Security.AccessControl.FileSystemRights]$unsafeRights
+                    throw "Unsafe permissions on '$current': SID=$sid, Rights=$rights"
+                }
+            }
+
+            Write-Verbose "Protected: $current"
+            if ($null -ne $VerifiedPaths) { [void]$VerifiedPaths.Add($key) }
+        }
+        return $true
+    } catch {
+        if ($FailureReason) { $FailureReason.Value = $_.Exception.Message }
+        Write-Verbose "Protection check failed: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Assert-ProtectedFilePath {
+    <#
+    .SYNOPSIS
+    Stops before using a file or directory with an unsafe path.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [switch]$Directory,
+        [Collections.Generic.HashSet[string]]$VerifiedPaths
+    )
+    $reason = $null
+    if (-not (Test-ProtectedFilePath -Path $Path -Directory:$Directory -VerifiedPaths $VerifiedPaths -FailureReason ([ref]$reason))) {
+        throw "Cannot use '$Path'. $reason"
+    }
+}
+
+function New-ProtectedDirectory {
+    <#
+    .SYNOPSIS
+    Creates missing directories with administrator and SYSTEM access only.
+    Checks existing directories without changing their permissions.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Collections.Generic.HashSet[string]]$VerifiedPaths
+    )
+
+    $ErrorActionPreference = 'Stop'
+    if ($Path -notmatch '^[A-Za-z]:\\') { throw "Expected an absolute local path: $Path" }
+    $directory = [IO.DirectoryInfo]::new($Path)
+    if (-not $directory.Exists) {
+        if (-not $directory.Parent) { throw "Cannot create drive root '$Path'." }
+        New-ProtectedDirectory -Path $directory.Parent.FullName -VerifiedPaths $VerifiedPaths
+
+        # Set the protected DACL at creation, before writing anything inside.
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            [IO.FileSystemAclExtensions]::Create($directory, $acl)
+        } else {
+            $directory.Create($acl)
+        }
+    }
+
+    $reason = $null
+    if (-not (Test-ProtectedFilePath -Path $directory.FullName -Directory -VerifiedPaths $VerifiedPaths -FailureReason ([ref]$reason))) {
+        throw "Cannot use directory '$Path'. $reason"
+    }
 }
 
 function New-ScheduledTaskForPSScript {
+  <#
+.SYNOPSIS
+Registers a Windows Scheduled Task that runs a PowerShell script as SYSTEM.
+
+.DESCRIPTION
+Creates or updates a scheduled task that runs the script specified by
+-ScriptPath using Windows PowerShell (powershell.exe).
+
+The task is registered under -TaskPath and -TaskName (a default name is
+chosen when -TaskName is not provided). If a task with the same name
+already exists at that path, it is replaced.
+
+The task runs as the built-in SYSTEM account with highest run level. Task
+settings limit concurrent executions by ignoring new starts while an
+instance is already running, and apply -ExecutionTimeLimit to each run.
+
+The script and its parent directories must be protected from untrusted changes.
+Complex arguments are passed directly to PowerShell using -EncodedCommand.
+
+If -ScheduleType is Manual, the task is created without a trigger and
+will only run when started manually (or by other tooling).
+
+Supports -WhatIf and -Confirm. If confirmation is declined (or -WhatIf is
+used), no task is registered.
+
+.OUTPUTS
+Microsoft.Management.Infrastructure.CimInstance
+A scheduled task object returned by Register-ScheduledTask when the task
+is registered. If ShouldProcess declines the action, no output is
+produced.
+
+.PARAMETER ScriptPath
+Path to an existing PowerShell script file. The path MUST exist or the
+function throws before making changes.
+
+.PARAMETER ScheduleType
+Selects how (or whether) the task is triggered.
+
+Valid values:
+- Startup: runs at system startup.
+- Daily: runs daily at -Time.
+- Weekly: runs weekly on -Day at -Time.
+- Hourly: repeats every hour starting shortly after creation time.
+- EveryMinute: repeats every minute starting shortly after creation time.
+- Manual: no trigger is created.
+
+.PARAMETER Time
+Time of day in HH:mm (24-hour) format. Required for Daily and Weekly.
+
+.PARAMETER Day
+One or more weekdays. Required for Weekly.
+
+.PARAMETER TaskPath
+Scheduled task folder path in Task Scheduler (for example '\enLogic\').
+Defaults to '\enLogic\'.
+
+.PARAMETER TaskName
+Scheduled task name. If omitted, a name is derived from the script file
+name.
+
+.PARAMETER ScriptArguments
+Command-line tokens passed to the script. Standalone -Name tokens are
+parameter names or switches; other tokens are literal argument values.
+For example: @('-Download', '-RebootAt', '06:14 and WeekDay=Sunday').
+Provide either -ScriptArguments or -RawArgumentsAvoidMe, not both.
+
+Elements MAY be $null. How the script receives $null depends on the
+invocation mode chosen by the function.
+
+.PARAMETER RawArgumentsAvoidMe
+A raw argument string appended to the invocation. Intended for advanced
+cases. Provide either -ScriptArguments or -RawArgumentsAvoidMe, not both.
+
+.PARAMETER ExecutionTimeLimit
+Maximum runtime allowed for each task invocation. Defaults to 2 hours.
+
+.PARAMETER StartItNow
+If set, the function attempts to start the task immediately after it is
+registered. If starting fails, the task remains created and an error is
+written.
+
+.EXAMPLE
+New-ScheduledTaskForPSScript -ScriptPath 'C:\Ops\Health.ps1' `
+  -ScheduleType Startup -TaskPath '\enLogic\'
+
+.EXAMPLE
+New-ScheduledTaskForPSScript -ScriptPath 'C:\Ops\Report.ps1' `
+  -ScheduleType Daily -Time '02:30' -TaskName 'Daily Report' `
+  -ScriptArguments @('Full','EU')
+
+.EXAMPLE
+New-ScheduledTaskForPSScript -ScriptPath 'C:\Ops\Cleanup.ps1' `
+  -ScheduleType Weekly -Day Monday,Thursday -Time '03:00' `
+  -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -StartItNow
+
+.EXAMPLE
+New-ScheduledTaskForPSScript -ScriptPath 'C:\Ops\OnDemand.ps1' `
+  -ScheduleType Manual -TaskName 'Run On Demand'
+
+.NOTES
+Registers the task to run as SYSTEM with highest privileges, and sets
+MultipleInstances to IgnoreNew.
+
+For Hourly and EveryMinute schedules, the first run is anchored to a
+start time shortly after the function is invoked (not aligned to clock
+boundaries).
+#>
   [CmdletBinding(SupportsShouldProcess = $true, DefaultParameterSetName = 'Generic')]
   param(
     [Parameter(Mandatory = $true)][string]$ScriptPath,
@@ -275,71 +627,47 @@ function New-ScheduledTaskForPSScript {
     throw "Use either -ScriptArguments (recommended) or -RawArgumentsAvoidMe (for advanced users), not both."
   }
 
-  $scriptFullName = $ScriptPath
-  if (Test-Path -LiteralPath $scriptFullName) {
-    try {
-      $scriptFullName = (Resolve-Path -LiteralPath $scriptFullName).ProviderPath
-    }
-    catch {
-      throw "Failed to resolve script path: $ScriptPath. Error: $_"
-    }
+  $ScriptFullName = (Resolve-Path -LiteralPath $ScriptPath -ErrorAction Stop).ProviderPath
+  $reason = $null
+  if (-not (Test-ProtectedFilePath -Path $ScriptFullName -FailureReason ([ref]$reason))) {
+    throw "Refusing to schedule '$ScriptFullName' as SYSTEM. $reason"
   }
-  else {
-    throw "Script not found: $ScriptPath"
-  }
-
-  $scriptFolder = Split-Path -Parent $scriptFullName
-  $scriptFile = Split-Path -Leaf $scriptFullName
-  $baseName = [System.IO.Path]::GetFileNameWithoutExtension($scriptFile)
+  $scriptFile = [IO.Path]::GetFileName($ScriptFullName)
 
   if (-not $TaskName) { $TaskName = "Execute $scriptFile" }
-  $taskDescription = "Run script $scriptFullName"
+  $TaskDescription = "Run script $ScriptFullName"
 
   $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  if (-not (Test-Path -LiteralPath $psExe)) {
-    throw "powershell.exe not found at expected path: $psExe"
-  }
+  if (-not (Test-Path -LiteralPath $psExe)) { throw "powershell.exe not found at expected path: $psExe" }
 
-  $needsBatchWrapper = $false
+  $useEncodedCommand = $false
   $scriptUnsafePattern = '[\"`^&|<>()]'
   $argUnsafePattern = '[\s\"`^&|<>()]'
   $rawUnsafePattern = '[\"`^]'
 
-  if ($scriptFullName -match $scriptUnsafePattern) {
-    $needsBatchWrapper = $true
-  }
+  if ($ScriptFullName -match $scriptUnsafePattern) { $useEncodedCommand = $true }
 
-  if (-not $needsBatchWrapper -and $ScriptArguments) {
-    foreach ($argument in $ScriptArguments) {
-      if ($null -ne $argument -and $argument -match $argUnsafePattern) {
-        $needsBatchWrapper = $true
-        break
-      }
+  if (-not $useEncodedCommand -and $ScriptArguments) {
+    foreach ($a in $ScriptArguments) {
+      if ($null -ne $a -and $a -match $argUnsafePattern) { $useEncodedCommand = $true; break }
     }
   }
 
-  if (-not $needsBatchWrapper -and $RawArgumentsAvoidMe) {
-    if ($RawArgumentsAvoidMe -match $rawUnsafePattern) {
-      $needsBatchWrapper = $true
-    }
+  if (-not $useEncodedCommand -and $RawArgumentsAvoidMe) {
+    if ($RawArgumentsAvoidMe -match $rawUnsafePattern) { $useEncodedCommand = $true }
   }
 
-  $action = $null
-  $batchPath = $null
-
-  if ($needsBatchWrapper) {
-    $escapedScript = $scriptFullName.Replace("'", "''")
+  if ($useEncodedCommand) {
+    $escapedScript = $ScriptFullName.Replace("'", "''")
     if ($ScriptArguments) {
       $escapedArgs = @()
-      foreach ($argument in $ScriptArguments) {
-        if ($null -eq $argument) {
-          $escapedArgs += '$null'
-        }
-        else {
-          $escapedArgs += "'" + $argument.Replace("'", "''") + "'"
-        }
+      foreach ($a in $ScriptArguments) {
+        if ($null -eq $a) { $escapedArgs += '$null' }
+        # Parameter names must remain source tokens to bind as named arguments.
+        elseif ($a -match '^-[\p{L}_?][\p{L}\p{Nd}_?-]*\z') { $escapedArgs += $a }
+        else { $escapedArgs += "'" + $a.Replace("'", "''") + "'" }
       }
-      $argLiteral = '@(' + ($escapedArgs -join ',') + ')'
+      $argLiteral = $escapedArgs -join ' '
       $code = "& '$escapedScript' $argLiteral"
     }
     elseif ($RawArgumentsAvoidMe) {
@@ -350,105 +678,66 @@ function New-ScheduledTaskForPSScript {
     }
 
     $bytes = [System.Text.Encoding]::Unicode.GetBytes($code)
-    $encodedCommand = [Convert]::ToBase64String($bytes)
+    $enc = [Convert]::ToBase64String($bytes)
 
-    $batchBase = "{0}-{1}-task" -f $baseName, $ScheduleType
-    $batchName = "$batchBase.cmd"
-    $batchPath = Join-Path $scriptFolder $batchName
-    $counter = 1
-    while (Test-Path -LiteralPath $batchPath) {
-      $batchName = "{0}-{1}-task-{2}.cmd" -f $baseName, $ScheduleType, $counter
-      $batchPath = Join-Path $scriptFolder $batchName
-      $counter++
-    }
-
-    $singleLineCode = $code -replace '(\r?\n)+', '; '
-    $decodeHint = "[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$encodedCommand'))"
-
-    $batchContent =
-      "@echo off`r`n" +
-      "REM Auto-generated by New-ScheduledTaskForPSScript`r`n" +
-      "REM Decoded PowerShell command:`r`n" +
-      "REM   $singleLineCode`r`n" +
-      "REM To decode the Base64 payload in PowerShell, run:`r`n" +
-      "REM   $decodeHint`r`n" +
-      '"' + $psExe + '"' +
-      " -NoLogo -NoProfile -ExecutionPolicy Bypass -EncodedCommand " +
-      $encodedCommand + "`r`n"
-
-    try {
-      [System.IO.File]::WriteAllText($batchPath, $batchContent, [System.Text.Encoding]::ASCII)
-    }
-    catch {
-      throw "Failed to create batch wrapper '$batchPath'. Error: $_"
-    }
-
-    $action = New-ScheduledTaskAction -Execute $batchPath -ErrorAction Stop
+    $Action = New-ScheduledTaskAction -Execute $psExe -Argument "-NoLogo -NoProfile -ExecutionPolicy Bypass -EncodedCommand $enc" -ErrorAction Stop
   }
   else {
-    $argumentParts = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $scriptFullName)
-    if ($ScriptArguments) {
-      $argumentParts += $ScriptArguments
-    }
-    elseif ($RawArgumentsAvoidMe) {
-      $argumentParts += $RawArgumentsAvoidMe
-    }
+    $argParts = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ScriptFullName)
+    if ($ScriptArguments) { $argParts += $ScriptArguments }
+    elseif ($RawArgumentsAvoidMe) { $argParts += $RawArgumentsAvoidMe }
 
-    $argumentString = Join-Win32CommandLine -ArgumentList $argumentParts
-    if ([string]::IsNullOrWhiteSpace($argumentString)) {
-      throw 'Internal error: produced empty argument string for task action.'
-    }
+    $argString = Join-Win32CommandLine -ArgumentList $argParts
+    if ([string]::IsNullOrWhiteSpace($argString)) { throw "Internal error: produced empty argument string for task action." }
 
-    $action = New-ScheduledTaskAction -Execute $psExe -Argument $argumentString -ErrorAction Stop
+    $Action = New-ScheduledTaskAction -Execute $psExe -Argument $argString -ErrorAction Stop
   }
 
-  if (-not $action) {
-    throw 'Internal error: Scheduled task action was not created.'
+  if (-not $Action) {
+    throw "Internal error: Scheduled task action was not created."
   }
 
-  $trigger = $null
+  $Trigger = $null
   switch ($ScheduleType) {
-    'Startup' { $trigger = New-ScheduledTaskTrigger -AtStartup }
-    'Daily' { $trigger = New-ScheduledTaskTrigger -Daily -At $Time }
-    'Weekly' { $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $Day -At $Time }
+    'Startup' { $Trigger = New-ScheduledTaskTrigger -AtStartup }
+    'Daily' { $Trigger = New-ScheduledTaskTrigger -Daily  -At $Time }
+    'Weekly' { $Trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $Day -At $Time }
     'Hourly' {
       $start = (Get-Date).AddMinutes(1)
-      $trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 1)
+      $Trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 1)
     }
     'EveryMinute' {
       $start = (Get-Date).AddMinutes(1)
-      $trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Minutes 1)
+      $Trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Minutes 1)
     }
-    'Manual' { $trigger = $null }
+    'Manual' { $Trigger = $null }
   }
+  # Note that in all repeating cases above we don't define $Trigger.Repetition.Duration
+  # so that the task repeats forever
 
-  $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit $ExecutionTimeLimit
+  $Principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 
-  if ($TaskPath.EndsWith('\')) {
-    $taskPathWithSlash = $TaskPath
-  }
-  else {
-    $taskPathWithSlash = $TaskPath + '\'
-  }
+  $Settings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit $ExecutionTimeLimit
+
+  $taskPathWithSlash = if ($TaskPath.EndsWith('\')) { $TaskPath } else { $TaskPath + '\' }
   $targetDisplay = "$taskPathWithSlash$TaskName"
 
   $registerParams = @{
     TaskName    = $TaskName
     TaskPath    = $taskPathWithSlash
-    Action      = $action
-    Principal   = $principal
-    Settings    = $settings
-    Description = $taskDescription
+    Action      = $Action
+    Principal   = $Principal
+    Settings    = $Settings
+    Description = $TaskDescription
     Force       = $true
   }
-  if ($trigger) {
-    $registerParams['Trigger'] = $trigger
-  }
+  if ($Trigger) { $registerParams['Trigger'] = $Trigger }
 
-  if (-not $PSCmdlet.ShouldProcess($targetDisplay, 'Register scheduled task')) {
-    return
-  }
+  if (-not $PSCmdlet.ShouldProcess($targetDisplay, 'Register scheduled task')) { return }
 
   try {
     $registerParams | Format-Table | Out-String | Write-Host -ForegroundColor DarkGray
@@ -456,38 +745,41 @@ function New-ScheduledTaskForPSScript {
   catch {
     Write-Verbose ($registerParams | Out-String)
   }
-
   $task = Register-ScheduledTask @registerParams -ErrorAction Stop
 
   Write-Host "Success! Created Task: '$targetDisplay'" -ForegroundColor Green
 
-  if ($needsBatchWrapper) {
-    Write-Host ''
-    Write-Host 'Note: A batch wrapper was created due to complex/unsafe characters in the script path or arguments.' -ForegroundColor Yellow
-    Write-Host "      Batch file: $batchPath"
-    Write-Host '      The scheduled task runs this .cmd, which in turn calls:' -ForegroundColor Yellow
-    Write-Host "          $psExe -NoLogo -NoProfile -ExecutionPolicy Bypass -EncodedCommand <base64 script>"
-    Write-Host '      The .cmd file also includes a comment with the decoded PowerShell command' -ForegroundColor Yellow
-    Write-Host '      and a PowerShell one-liner you can use to decode the Base64 payload.' -ForegroundColor Yellow
-  }
-
   if ($StartItNow) {
     try {
       Start-ScheduledTask -TaskPath $taskPathWithSlash -TaskName $TaskName
-      Write-Host 'Task started immediately.' -ForegroundColor Cyan
+      Write-Host "Task started immediately." -ForegroundColor Cyan
     }
     catch {
       Write-Error "Task '$taskPathWithSlash$TaskName' was created but failed to start. Error: $_"
     }
   }
 
-  Write-Host ''
-  Write-Host 'To remove this task, run:' -ForegroundColor Yellow
+  Write-Host ""
+  Write-Host "To remove this task, run:" -ForegroundColor Yellow
   Write-Host "Unregister-ScheduledTask -TaskPath '$taskPathWithSlash' -TaskName '$TaskName' -Confirm:`$false"
 
-  return $task
+  $task
 }
 
+function Test-PrivilegedProcess {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    return $id.IsSystem -or [Security.Principal.WindowsPrincipal]::new($id).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Assert-HealthScriptPath {
+    # Never accept a command-line opt-out when actually running elevated.
+    param([Parameter(Mandatory)][string]$Path, [switch]$Directory)
+    if ($null -ne $healthVerifiedPaths) {
+        Assert-ProtectedFilePath -Path $Path -Directory:$Directory -VerifiedPaths $healthVerifiedPaths
+    }
+}
+#endregion Generated functions
 
 function ConvertTo-GchHashtable {
   [CmdletBinding()]
@@ -1295,6 +1587,7 @@ function Invoke-DiskFormatMigrations {
 
       try {
         $backups = @(Backup-DiskFormatMigrationFolders -RootDir $RootDir -TopFolders $modifiedTopFolders -FromVersion $currentDiskFormat -ToVersion $migration.Version)
+        Assert-HealthScriptPath $migration.Path
         $result = Invoke-DiskFormatMigrationScript -ScriptPath $migration.Path -WorkingDirectory $RootDir
 
         if ($result.ExitCode -eq 0) {
@@ -1343,10 +1636,7 @@ Starts transcript logging for the updater when possible.
   param()
 
   try {
-    $tempRoot = $env:TEMP
-    if ([string]::IsNullOrWhiteSpace($tempRoot)) {
-      $tempRoot = [System.IO.Path]::GetTempPath()
-    }
+    $tempRoot = $LOG_DIR
     $script:UpdateTranscriptTempPath = Join-Path $tempRoot ("Update-GetHealthCode-{0}.transcript.log" -f [guid]::NewGuid().ToString())
 
     Start-Transcript -Path $script:UpdateTranscriptTempPath -Force -ErrorAction Stop | Out-Null
@@ -1396,10 +1686,6 @@ Moves a completed updater transcript from temp storage into the log folder.
       return
     }
 
-    if (-not (Test-Path -LiteralPath $LOG_DIR -PathType Container)) {
-      $null = New-Item -ItemType Directory -Path $LOG_DIR -Force
-    }
-
     $timestampText = $script:UpdateTranscriptTimestamp.ToString('yyyy-MM-dd_HH.mm.ss.fff')
     $script:UpdateTranscriptFinalPath = Join-Path $LOG_DIR ("Update-GetHealthCode-{0}.log" -f $timestampText)
     Move-Item -LiteralPath $script:UpdateTranscriptTempPath -Destination $script:UpdateTranscriptFinalPath -Force -ErrorAction Stop
@@ -1413,23 +1699,18 @@ Moves a completed updater transcript from temp storage into the log folder.
 function New-UpdateStagingDirectory {
 <#
 .SYNOPSIS
-Creates a temporary directory owned by this update and returns its full path.
-.OUTPUTS
-System.String. The full path of the created directory under $env:TEMP.
+Creates a fresh staging directory under the verified update cache.
 #>
   [CmdletBinding()]
-  param()
+  param([Parameter(Mandatory)][string]$Parent)
 
-  $tempRoot = $env:TEMP
-  if ([string]::IsNullOrWhiteSpace($tempRoot)) {
-    $tempRoot = [System.IO.Path]::GetTempPath()
+  $path = Join-Path $Parent ('gch-' + [IO.Path]::GetRandomFileName())
+  if ($null -ne $healthVerifiedPaths) {
+    New-ProtectedDirectory -Path $path -VerifiedPaths $healthVerifiedPaths
+  } else {
+    $null = New-Item -ItemType Directory -Path $path -ErrorAction Stop
   }
-
-  # Windows PowerShell's .NET ZIP APIs can hit MAX_PATH with long temporary paths.
-  $path = Join-Path $tempRoot ('gch-' + [System.IO.Path]::GetRandomFileName())
-  $directory = New-Item -ItemType Directory -Path $path -ErrorAction Stop
-  Write-Verbose "Temporary directory ready: '$($directory.FullName)'"
-  return $directory.FullName
+  return $path
 }
 
 function Convert-GitHubRepoUrlToSlug {
@@ -1781,6 +2062,7 @@ Hashtable with keys: SourceFullPath, ZipLastWriteTimeIso, CachedZipPath, ZipSha2
     $samePath = ($cachedZipPath.TrimEnd('\') -ieq $sourceFullPath.TrimEnd('\'))
   }
 
+  if (Test-Path -LiteralPath $cachedZipPath) { Assert-HealthScriptPath $cachedZipPath }
   if ($samePath) {
     Write-Verbose "Manual update zip already in cache path '$cachedZipPath'; skipping copy"
   } else {
@@ -1880,6 +2162,7 @@ System.Collections.Hashtable with keys RootPath and ZipPath.
     return $root
   }
 
+  if (Test-Path -LiteralPath $zipPath) { Assert-HealthScriptPath $zipPath }
   if ($ForceDownload -or (-not (Test-Path -LiteralPath $zipPath -PathType Leaf))) {
     Invoke-DownloadReleaseZip -Uri $release.zipball_url -OutFile $zipPath -Headers $headers
   } else {
@@ -2048,9 +2331,16 @@ $false - No change occurred or the operation failed.
     [Parameter(Mandatory=$true)][hashtable]$FileTimings
   )
 
+  $releaseFile = [System.IO.FileInfo]::new([System.IO.Path]::Combine($SourcePath, $FileName))
+  $finalFile = [System.IO.FileInfo]::new([System.IO.Path]::Combine($DestinationPath, $FileName))
+  # Reject unsafe source and destination paths even if the hashes match.
+  Assert-HealthScriptPath $releaseFile.FullName
+  if ($null -ne $healthVerifiedPaths -or -not $finalFile.Directory.Exists) {
+    New-ProtectedDirectory -Path $finalFile.DirectoryName -VerifiedPaths $healthVerifiedPaths
+  }
+  if ($finalFile.Exists) { Assert-HealthScriptPath $finalFile.FullName }
+
   try {
-    $releaseFile = [System.IO.FileInfo]::new([System.IO.Path]::Combine($SourcePath, $FileName))
-    $finalFile = [System.IO.FileInfo]::new([System.IO.Path]::Combine($DestinationPath, $FileName))
     if (-not $releaseFile.Exists) {
       throw "Expected file not found in release zip: $FileName"
     }
@@ -2093,14 +2383,15 @@ $false - No change occurred or the operation failed.
   }
 
   try {
-    $null = [System.IO.Directory]::CreateDirectory($finalFile.DirectoryName)
     Copy-UpdateFile -Source $releaseFile.FullName -Destination $finalFile.FullName -Timer $FileTimings.Copy
-    Write-Verbose "Updated '$($finalFile.FullName)'"
-    return $true
   } catch {
     Write-Warning ("Failed to update {0}: {1}" -f $finalFile.FullName, $_.Exception.Message)
     return $false
   }
+  if ($null -ne $healthVerifiedPaths) { [void]$healthVerifiedPaths.Remove("F|$($finalFile.FullName)") }
+  Assert-HealthScriptPath $finalFile.FullName
+  Write-Verbose "Updated '$($finalFile.FullName)'"
+  return $true
 }
 
 function Install-ReleaseFilesFromSource {
@@ -2226,6 +2517,21 @@ if ($ScheduleDailyInvokationAt) {
   return
 }
 
+# Non-elevated runs cannot provision an administrator-owned installation.
+# For privileged runs, validate existing directories as well as missing ones.
+$healthVerifiedPaths = $null
+if (Test-PrivilegedProcess) {
+  $healthVerifiedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+}
+foreach ($dir in $DEST_DIR, $BAK_DIR, $CFG_DIR, $LOG_DIR, (Join-Path $ROOT_DIR 'data')) {
+  if ($null -ne $healthVerifiedPaths -or -not (Test-Path -LiteralPath $dir -PathType Container)) {
+    New-ProtectedDirectory -Path $dir -VerifiedPaths $healthVerifiedPaths
+  }
+}
+foreach ($file in $GCH_CONFIG_PATH, $LATEST_RELEASE_METADATA_CACHE_PATH) {
+  if (Test-Path -LiteralPath $file) { Assert-HealthScriptPath $file }
+}
+
 Start-UpdateTranscript
 $ownedTempPath = $null
 try {
@@ -2235,27 +2541,6 @@ try {
   Write-Verbose "$passLabel Starting Update-GetHealthCode"
   Write-Verbose "$passLabel Parameters: Reinstall=$Reinstall UpdateFromZip='$UpdateFromZip' Version='$Version' ForceRefreshReleaseMetadata=$ForceRefreshReleaseMetadata ConfigSupplied=$($null -ne $Config) SelfRerunCount=$SelfRerunCount PersistReleaseMarker='$PersistReleaseMarker'"
   Write-UpdateEvent "$passLabel Parameters: Reinstall=$Reinstall UpdateFromZip='$UpdateFromZip' Version='$Version' ForceRefreshReleaseMetadata=$ForceRefreshReleaseMetadata ConfigSupplied=$($null -ne $Config) SelfRerunCount=$SelfRerunCount PersistReleaseMarker='$PersistReleaseMarker'"
-  if (-not (Test-Path $DEST_DIR)) {
-    Write-Verbose "Creating destination directory '$DEST_DIR'"
-    New-Item -ItemType Directory -Path $DEST_DIR | Out-Null
-  } else {
-    Write-Verbose "Destination directory already exists: '$DEST_DIR'"
-  }
-
-  if (-not (Test-Path $BAK_DIR)) {
-    Write-Verbose "Creating backup/cache directory '$BAK_DIR'"
-    New-Item -ItemType Directory -Path $BAK_DIR | Out-Null
-  } else {
-    Write-Verbose "Backup/cache directory already exists: '$BAK_DIR'"
-  }
-
-  if (-not (Test-Path $CFG_DIR)) {
-    Write-Verbose "Creating configuration directory '$CFG_DIR'"
-    New-Item -ItemType Directory -Path $CFG_DIR | Out-Null
-  } else {
-    Write-Verbose "Configuration directory already exists: '$CFG_DIR'"
-  }
-
   Write-GchConfigFilesFromInstallConfig -InstallConfig $installConfig -ConfigDirectory $CFG_DIR
   Ensure-GchConfigFile -Path $GCH_CONFIG_PATH -RepoUrl $REPO_URL -ShowAsPostponedWindowDays $SHOW_AS_POSTPONED_WINDOW_DAYS
   $gchConfig = Read-GchConfigFile -Path $GCH_CONFIG_PATH
@@ -2395,11 +2680,12 @@ try {
       $preparedRelease = $StagedRelease
       Write-UpdateEvent "$passLabel Reusing staged release files (download and extraction skipped)"
     } else {
-      $ownedTempPath = New-UpdateStagingDirectory
+      $ownedTempPath = New-UpdateStagingDirectory -Parent $BAK_DIR
       if ($UpdateFromZip) {
         Write-Verbose "$passLabel Updating from provided zip '$UpdateFromZip'"
         Write-UpdateEvent "$passLabel Updating from provided zip '$UpdateFromZip'"
-        $preparedRelease = Expand-ReleaseFromZipFile -ZipPath $UpdateFromZip -TempPath $ownedTempPath
+        Assert-HealthScriptPath $manualUpdateZip.CachedZipPath
+        $preparedRelease = Expand-ReleaseFromZipFile -ZipPath $manualUpdateZip.CachedZipPath -TempPath $ownedTempPath
         Keep-OnlyLatestReleaseZips -CacheDir $BAK_DIR -Pattern $MANUAL_ZIP_CACHE_PATTERN -KeepCount 4
       } else {
         Write-Verbose "$passLabel Updating from latest GitHub release"
@@ -2416,6 +2702,7 @@ try {
     throw "Unable to prepare release zip: $($_.Exception.Message)"
   }
 
+  Assert-HealthScriptPath $releaseRoot -Directory
   $diskFormatMigration = Invoke-DiskFormatMigrations -RootDir $ROOT_DIR -ReleaseRoot $releaseRoot -TargetCodeVersion $versionToInstall
   if ($diskFormatMigration.RanMigrations -and (-not [string]::IsNullOrWhiteSpace($diskFormatMigration.UpdaterPath))) {
     $currentUpdaterPath = Get-NormalizedFileSystemPath -Path $PSCommandPath
@@ -2433,6 +2720,7 @@ try {
         Stop-UpdateTranscript
         $migrationParameters = @{} + $PSBoundParameters
         $migrationParameters.Remove('StagedRelease')
+        Assert-HealthScriptPath $migrationUpdaterPath
         & $migrationUpdaterPath @migrationParameters
         return
       }
@@ -2445,6 +2733,7 @@ try {
     Backup = [System.Diagnostics.Stopwatch]::new()
   }
   $fileReplacementTimer = [System.Diagnostics.Stopwatch]::StartNew()
+  if ($null -ne $healthVerifiedPaths) { $healthVerifiedPaths.Clear() }
   $updated = Replace-FileFromSource -FileName 'Update-GetHealthCode.ps1' -SourcePath $releaseRoot -DestinationPath $DEST_DIR -BackupPath $BAK_DIR -FileTimings $fileTimings
   $appliedUpdate = $updated
   if (-not $updated) {
@@ -2476,6 +2765,7 @@ try {
       $rerunParameters['PersistReleaseMarker'] = $latestReleaseMarker
     }
     # Published releases may still ship an updater that only accepts the ZIP path.
+    Assert-HealthScriptPath $rerunPath
     if ((Get-Command -Name $rerunPath -CommandType ExternalScript).Parameters.ContainsKey('StagedRelease')) {
       $preparedRelease['Marker'] = if ($UpdateFromZip) { $manualUpdateMarker } else { $latestReleaseMarker }
       $preparedRelease['ManualFetchedAt'] = $manualUpdateFetchedAt

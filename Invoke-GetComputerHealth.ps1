@@ -147,6 +147,262 @@ if ($null -ne $Hide) {
 # Configuration
 #------------------------------------------------------------------------
 
+#region Generated from scripts/release/common-functions.ps1 - do not edit
+function Test-ProtectedFilePath {
+    <#
+    .SYNOPSIS
+    Checks that a local NTFS file and its ancestors are protected from untrusted changes.
+    .PARAMETER Path
+    Absolute drive path to an existing file of any type.
+    .PARAMETER AdditionalTrustedSids
+    Owners and writers to trust in addition to SYSTEM, Administrators and TrustedInstaller.
+    .PARAMETER FailureReason
+    Receives the reason for rejection.
+    .PARAMETER AclFailurePath
+    Receives the path with an untrusted owner or unsafe permissions.
+    .PARAMETER Directory
+    Check an existing directory and its ancestors instead of a file.
+    .PARAMETER VerifiedPaths
+    Optional case-sensitive cache for one read-only pass on one computer.
+    Start empty and discard it after installing or replacing files.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory=$true)]
+        [AllowEmptyString()][AllowNull()][string]$Path,
+        [string[]]$AdditionalTrustedSids = @(),
+        [ref]$FailureReason,
+        [ref]$AclFailurePath,
+        [switch]$Directory,
+        [Collections.Generic.HashSet[string]]$VerifiedPaths
+    )
+
+    $ErrorActionPreference = 'Stop'
+    if ($FailureReason) { $FailureReason.Value = $null }
+    if ($AclFailurePath) { $AclFailurePath.Value = $null }
+    try {
+        $trustedSids = @(
+            'S-1-5-18'       # SYSTEM
+            'S-1-5-32-544'   # Administrators
+            'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # TrustedInstaller
+        )
+        foreach ($sid in $AdditionalTrustedSids) {
+            $trustedSids += [Security.Principal.SecurityIdentifier]::new($sid).Value
+        }
+
+        if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+            throw 'Use 64-bit PowerShell to avoid filesystem redirection.'
+        }
+
+        if ($Path -notmatch '^[A-Za-z]:\\' -or
+            $Path.Substring(3) -match '[:/"<>|?*%\x00-\x1f]' -or
+            [IO.Path]::GetFullPath($Path) -ne $Path) {
+            throw "Invalid or unsupported file path: $Path"
+        }
+
+        $parts = @()
+        if ($Path.Length -gt 3) { $parts = $Path.Substring(3).Split([char]'\') }
+        foreach ($part in $parts) {
+            if (-not $part -or $part -match '[. ]$') {
+                throw "Noncanonical file path: $Path"
+            }
+        }
+
+        $root = [IO.Path]::GetPathRoot($Path)
+        # Never share results across different trust policies.
+        if ($AdditionalTrustedSids) { $VerifiedPaths = $null }
+        if ($null -eq $VerifiedPaths -or -not $VerifiedPaths.Contains("D|$root")) {
+            $letter = $root.Substring(0,2)
+            $volumes = @(Get-CimInstance -ClassName Win32_Volume -Filter "DriveLetter='$letter'")
+            if ($volumes.Count -ne 1 -or $volumes[0].DriveType -ne 3 -or $volumes[0].FileSystem -ne 'NTFS') {
+                throw "File must reside on a local fixed NTFS volume: $root"
+            }
+
+            if (-not ('ProtectedFilePathNative' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class ProtectedFilePathNative {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
+    private static extern uint QueryDosDeviceW(string name, StringBuilder target, int capacity);
+    public static string GetTarget(string name) {
+        var buffer = new StringBuilder(32768);
+        if (QueryDosDeviceW(name, buffer, buffer.Capacity) == 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return buffer.ToString().Split('\0')[0];
+    }
+}
+'@
+            }
+
+            $volumeId = $volumes[0].DeviceID
+            if ($volumeId -notmatch '^\\\\\?\\Volume\{[0-9a-f-]{36}\}\\$') {
+                throw "Cannot establish volume identity: $root"
+            }
+
+            $volumeName = $volumeId.Substring(4).TrimEnd([char]'\')
+            $driveTarget = [ProtectedFilePathNative]::GetTarget($letter)
+            $volumeTarget = [ProtectedFilePathNative]::GetTarget($volumeName)
+
+            if ($driveTarget -ne $volumeTarget -or $driveTarget -notmatch '^\\Device\\HarddiskVolume\d+$') {
+                throw "Redirected or substituted drive letter: $letter"
+            }
+        }
+
+        [int]$readOnlyMask = [int]::MinValue -bor 0x201200A9
+
+        $current = $root
+        for ($i = 0; $i -le $parts.Count; $i++) {
+            $isFile = -not $Directory -and $i -eq $parts.Count
+            if ($i -gt 0) { $current = [IO.Path]::Combine($current,$parts[$i-1]) }
+            $key = if ($isFile) { "F|$current" } else { "D|$current" }
+            if ($null -ne $VerifiedPaths -and $VerifiedPaths.Contains($key)) { continue }
+            $attributes = [IO.File]::GetAttributes($current)
+
+            if ($attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+                throw "Unsafe reparse point: $current"
+            }
+            if ($isFile -eq $attributes.HasFlag([IO.FileAttributes]::Directory)) {
+                throw "Unexpected filesystem object type: $current"
+            }
+
+            # Use the filesystem provider on both Windows PowerShell and PowerShell 7.
+            $acl = Get-Acl -LiteralPath ("Microsoft.PowerShell.Core\FileSystem::" + $current)
+            $sd = [Security.AccessControl.RawSecurityDescriptor]::new(
+                $acl.GetSecurityDescriptorBinaryForm(), 0
+            )
+
+            if ($null -eq $sd.Owner -or $sd.Owner.Value -notin $trustedSids) {
+                if ($AclFailurePath) { $AclFailurePath.Value = $current }
+                throw "Untrusted owner: '$current' (SID: $($sd.Owner.Value))"
+            }
+            if ($null -eq $sd.DiscretionaryAcl -or
+                -not $sd.ControlFlags.HasFlag([Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) {
+                throw "Missing or NULL DACL: $current"
+            }
+
+            $allowedMask = $readOnlyMask
+            if ($current -eq $root) { $allowedMask = $allowedMask -bor 0x4 }
+
+            foreach ($ace in $sd.DiscretionaryAcl) {
+                if ($ace.AceFlags.HasFlag([Security.AccessControl.AceFlags]::InheritOnly)) { continue }
+                if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback) {
+                    throw "Unsupported ACL entry in '$current': $($ace.AceType)"
+                }
+                if ($ace.AceQualifier -eq 'AccessDenied') { continue }
+                if ($ace.AceQualifier -ne 'AccessAllowed') {
+                    throw "Unexpected ACL entry in '$current': $($ace.AceType)"
+                }
+
+                $sid = $ace.SecurityIdentifier.Value
+                if ($sid -in $trustedSids) { continue }
+
+                $unsafeRights = $ace.AccessMask -band (-bnot $allowedMask)
+                if ($unsafeRights) {
+                    if ($AclFailurePath) { $AclFailurePath.Value = $current }
+                    $rights = [Security.AccessControl.FileSystemRights]$unsafeRights
+                    throw "Unsafe permissions on '$current': SID=$sid, Rights=$rights"
+                }
+            }
+
+            Write-Verbose "Protected: $current"
+            if ($null -ne $VerifiedPaths) { [void]$VerifiedPaths.Add($key) }
+        }
+        return $true
+    } catch {
+        if ($FailureReason) { $FailureReason.Value = $_.Exception.Message }
+        Write-Verbose "Protection check failed: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Assert-ProtectedFilePath {
+    <#
+    .SYNOPSIS
+    Stops before using a file or directory with an unsafe path.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [switch]$Directory,
+        [Collections.Generic.HashSet[string]]$VerifiedPaths
+    )
+    $reason = $null
+    if (-not (Test-ProtectedFilePath -Path $Path -Directory:$Directory -VerifiedPaths $VerifiedPaths -FailureReason ([ref]$reason))) {
+        throw "Cannot use '$Path'. $reason"
+    }
+}
+
+function Test-PrivilegedProcess {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    return $id.IsSystem -or [Security.Principal.WindowsPrincipal]::new($id).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Assert-HealthScriptPath {
+    # Never accept a command-line opt-out when actually running elevated.
+    param([Parameter(Mandatory)][string]$Path, [switch]$Directory)
+    if ($null -ne $healthVerifiedPaths) {
+        Assert-ProtectedFilePath -Path $Path -Directory:$Directory -VerifiedPaths $healthVerifiedPaths
+    }
+}
+
+function New-ProtectedDirectory {
+    <#
+    .SYNOPSIS
+    Creates missing directories with administrator and SYSTEM access only.
+    Checks existing directories without changing their permissions.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Collections.Generic.HashSet[string]]$VerifiedPaths
+    )
+
+    $ErrorActionPreference = 'Stop'
+    if ($Path -notmatch '^[A-Za-z]:\\') { throw "Expected an absolute local path: $Path" }
+    $directory = [IO.DirectoryInfo]::new($Path)
+    if (-not $directory.Exists) {
+        if (-not $directory.Parent) { throw "Cannot create drive root '$Path'." }
+        New-ProtectedDirectory -Path $directory.Parent.FullName -VerifiedPaths $VerifiedPaths
+
+        # Set the protected DACL at creation, before writing anything inside.
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            [IO.FileSystemAclExtensions]::Create($directory, $acl)
+        } else {
+            $directory.Create($acl)
+        }
+    }
+
+    $reason = $null
+    if (-not (Test-ProtectedFilePath -Path $directory.FullName -Directory -VerifiedPaths $VerifiedPaths -FailureReason ([ref]$reason))) {
+        throw "Cannot use directory '$Path'. $reason"
+    }
+}
+
+function Get-PathProtectionSource {
+    param([switch]$Health)
+    # Transfer the already loaded checks to a worker or remote runspace.
+    $names = 'Test-ProtectedFilePath','Assert-ProtectedFilePath','New-ProtectedDirectory'
+    if ($Health) { $names += 'Test-PrivilegedProcess','Assert-HealthScriptPath' }
+    $definitions = foreach ($name in $names) {
+        (Get-Command -CommandType Function -Name $name -ErrorAction Stop).ScriptBlock.Ast.Extent.Text
+    }
+    return ($definitions -join [Environment]::NewLine)
+}
+#endregion Generated functions
+
+$healthVerifiedPaths = $null
+if (Test-PrivilegedProcess) {
+  $healthVerifiedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  Assert-HealthScriptPath $PSCommandPath
+}
+
 $SCRIPT_BIN_DIR = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $ROOT_DIR = Split-Path -Parent $SCRIPT_BIN_DIR
 $CONFIG_DIR = Join-Path $ROOT_DIR 'config'
@@ -160,6 +416,7 @@ $IPS_OF_ALL_DCS_CACHE_PATH = Join-Path $TEMP_DIR 'cache.IpsOfAllDcs.clixml'
 $GCH_CONFIG_PATH = Join-Path $CONFIG_DIR 'gch.psd1'
 $SHOW_AS_POSTPONED_WINDOW_DAYS = 150
 $REPORTING_SCRIPT_PATH = Join-Path $SCRIPT_BIN_DIR 'reporting.ps1'
+Assert-HealthScriptPath $REPORTING_SCRIPT_PATH
 . $REPORTING_SCRIPT_PATH
 $script:InvokeTranscriptStarted = $false
 #------------------------------------------------------------------------
@@ -671,6 +928,7 @@ function Invoke-SelfAfterUpdate {
     $powerShellExe = 'powershell.exe'
   }
 
+  Assert-HealthScriptPath $PSCommandPath
   & $PSCommandPath @rerunParams
   return
 }
@@ -680,9 +938,14 @@ function Invoke-SelfAfterUpdate {
 #------------------------------------------------------------------------
 
 $timestamp = $(get-date -Format 'yyyy-MM-dd_HH.mm')
-if (-not (Test-Path -LiteralPath $LOG_DIR)) { New-Item -ItemType Directory -Path $LOG_DIR -Force | Out-Null }
-if (-not (Test-Path -LiteralPath $TEMP_DIR)) { New-Item -ItemType Directory -Path $TEMP_DIR -Force | Out-Null }
-if (-not (Test-Path -LiteralPath $DATA_DIR)) { New-Item -ItemType Directory -Path $DATA_DIR -Force | Out-Null }
+foreach ($dir in $LOG_DIR, $TEMP_DIR, $DATA_DIR) {
+  if ($null -ne $healthVerifiedPaths) {
+    New-ProtectedDirectory -Path $dir -VerifiedPaths $healthVerifiedPaths
+  } elseif (-not (Test-Path -LiteralPath $dir)) {
+    $null = New-Item -ItemType Directory -Path $dir -Force
+  }
+}
+if (Test-Path -LiteralPath $GCH_CONFIG_PATH) { Assert-HealthScriptPath $GCH_CONFIG_PATH }
 Remove-OldInvokeTranscriptLogs -LogDir $LOG_DIR
 
 $gchConfig = Read-GchConfigFile -Path $GCH_CONFIG_PATH
@@ -696,6 +959,8 @@ if (-not $NoUpdate) {
   $versionBeforeUpdate = $localEmbeddedVersion
   try {
     write-output "Starting $UPDATE_SCRIPT_PATH"
+    Assert-HealthScriptPath $UPDATE_SCRIPT_PATH
+    if ($null -ne $healthVerifiedPaths) { $healthVerifiedPaths.Clear() }
     $earlyUpdateOutput = & $UPDATE_SCRIPT_PATH 2>&1 3>&1 4>&1 5>&1 6>&1
     foreach ($item in @($earlyUpdateOutput)) {
       if ($item -is [System.Management.Automation.ErrorRecord]) {
@@ -731,6 +996,8 @@ if (-not $NoUpdate) {
 
 Start-InvokeTranscript -Path (Join-Path $LOG_DIR "Invoke-GetHealthDomainComputers-$timestamp.log")
 try {
+Assert-HealthScriptPath $LIB_LOG_OBJECTS_PATH
+Assert-HealthScriptPath (Join-Path $SCRIPT_BIN_DIR 'lib-health-test-worker.ps1')
 . $LIB_LOG_OBJECTS_PATH
 . (Join-Path $SCRIPT_BIN_DIR 'lib-health-test-worker.ps1')
 $IpsOfAllDcs = Resolve-IpsOfAllDcs -IpsOfAllDcs $IpsOfAllDcs -WasProvided:$PSBoundParameters.ContainsKey('IpsOfAllDcs') -CachePath $IPS_OF_ALL_DCS_CACHE_PATH
@@ -767,6 +1034,7 @@ if ((-not $NoUpdate) -and $hasRemoteTargets) {
       Write-Warning "-PushUpdate was requested but no local update zip was found (metadata marker or cached zip in ${TEMP_DIR}). Falling back to normal update behavior."
     }
   } else {
+    Assert-ProtectedFilePath -Path $localReleaseZip -VerifiedPaths $healthVerifiedPaths
     $localReleaseZipVersion = Get-UpdateZipVersionArgument -ZipPath $localReleaseZip -FallbackVersion $localEmbeddedVersion
     $localReleaseZipEmbeddedVersion = Get-UpdateZipEmbeddedVersion -ZipPath $localReleaseZip -FallbackVersion $localEmbeddedVersion
     if (
@@ -782,9 +1050,21 @@ if ((-not $NoUpdate) -and $hasRemoteTargets) {
   }
 }
 
+# Workers and PSSessions start without the controller's functions or cache.
+$pathChecks = Get-PathProtectionSource -Health
+if (-not $NoUpdate -and $hasRemoteTargets) {
+  Assert-ProtectedFilePath -Path $UPDATE_SCRIPT_PATH -VerifiedPaths $healthVerifiedPaths
+}
+
   # The code to run on the target Computer
   $healthCheckBlock = {
     param([Parameter(Mandatory)][hashtable]$Payload)
+
+    . ([scriptblock]::Create($Payload.PathChecks))
+    $healthVerifiedPaths = $null
+    if (Test-PrivilegedProcess) {
+      $healthVerifiedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    }
 
     function Resolve-GetComputerHealthRuntimeRootLocal {
       param([Parameter(Mandatory)][string]$CandidateRootDir)
@@ -898,10 +1178,14 @@ if ((-not $NoUpdate) -and $hasRemoteTargets) {
     if (-not (Test-Path -LiteralPath $logLibPath)) {
       throw "Logging helper file not found: $logLibPath"
     }
+    Assert-HealthScriptPath $logLibPath
     . $logLibPath
 
     if (-not $noUpdate) {
       try {
+        Assert-HealthScriptPath $updateScriptPath
+        if ($pushUpdate -and $updateZipPath) { Assert-HealthScriptPath $updateZipPath }
+        if ($null -ne $healthVerifiedPaths) { $healthVerifiedPaths.Clear() }
         $updateOutput = if ($pushUpdate -and $updateZipPath) {
           if ([string]::IsNullOrWhiteSpace($updateZipVersion)) {
             & $updateScriptPath -UpdateFromZip $updateZipPath 2>&1 3>&1 4>&1 5>&1 6>&1
@@ -941,6 +1225,7 @@ if ((-not $NoUpdate) -and $hasRemoteTargets) {
     }
 
     try {
+      Assert-HealthScriptPath $getHealthScriptPath
       if (-not $childHealthParams.ContainsKey('DfsrBacklogDomain') -and
           (Get-Command -Name $getHealthScriptPath -ErrorAction Stop).Parameters.ContainsKey('DeferDfsrBacklog')) {
         $childHealthParams['DeferDfsrBacklog'] = $true
@@ -1032,8 +1317,9 @@ $computerCheckBlock = {
   $session = $null
   try {
     $session = New-PSSession -ComputerName $target -ErrorAction Stop
-    $remoteExecutionRoot = Invoke-Command -Session $session -ScriptBlock {
-      param($RootDir)
+    $remoteExecutionRoot = Invoke-Command -Session $session -ErrorAction Stop -ScriptBlock {
+      param($RootDir, $Checks)
+      . ([scriptblock]::Create($Checks))
       $resolvedRootDir = $RootDir
 
       $currentMainScript = Join-Path (Join-Path $resolvedRootDir 'bin') 'Get-ComputerHealth.ps1'
@@ -1047,10 +1333,10 @@ $computerCheckBlock = {
 
       $remoteBinDir = Join-Path $resolvedRootDir 'bin'
       $remoteTempDir = Join-Path $resolvedRootDir 'temp'
-      if (-not (Test-Path $remoteBinDir)) { New-Item -Path $remoteBinDir  -ItemType Directory -Force | Out-Null }
-      if (-not (Test-Path $remoteTempDir)) { New-Item -Path $remoteTempDir -ItemType Directory -Force | Out-Null }
+      New-ProtectedDirectory $remoteBinDir
+      New-ProtectedDirectory $remoteTempDir
       return $resolvedRootDir
-    } -ArgumentList $payload.RootDir
+    } -ArgumentList $payload.RootDir, $payload.PathChecks
 
     $remoteEmbeddedVersion = Invoke-Command -Session $session -ScriptBlock {
       param($ExecutionRoot)
@@ -1099,14 +1385,24 @@ $computerCheckBlock = {
     }
 
     if (-not $skipTargetUpdate) {
-      Copy-Item -Path $localUpdaterPath -Destination $remoteUpdaterPath -ToSession $session -Force
+      Invoke-Command -Session $session -ErrorAction Stop -ScriptBlock {
+        param($Checks, $Updater, $ZipName)
+        . ([scriptblock]::Create($Checks))
+        if (Test-Path -LiteralPath $Updater) { Assert-ProtectedFilePath $Updater }
+        if ($ZipName) {
+          $dir = Join-Path (Split-Path (Split-Path $Updater)) 'temp'
+          $zip = Join-Path $dir (Split-Path $ZipName -Leaf)
+          if (Test-Path -LiteralPath $zip) { Assert-ProtectedFilePath $zip }
+        }
+      } -ArgumentList $payload.PathChecks, $remoteUpdaterPath, $payload.WrapperState.UpdateZipPath
+      Copy-Item -Path $localUpdaterPath -Destination $remoteUpdaterPath -ToSession $session -Force -ErrorAction Stop
     }
 
     $remoteZipPath = $null
     $localReleaseZip = $payload.WrapperState.UpdateZipPath
     if ((-not $skipTargetUpdate) -and $pushTargetUpdate -and $localReleaseZip) {
       $remoteZipPath = Join-Path (Join-Path $remoteExecutionRoot 'temp') (Split-Path -Path $localReleaseZip -Leaf)
-      Copy-Item -Path $localReleaseZip -Destination $remoteZipPath -ToSession $session -Force
+      Copy-Item -Path $localReleaseZip -Destination $remoteZipPath -ToSession $session -Force -ErrorAction Stop
     }
 
     $payload.RootDir = $remoteExecutionRoot
@@ -1150,6 +1446,7 @@ try {
         ' (are you sure a computer with that name exists?)'
       }
       Payload = @{
+        PathChecks = $pathChecks
         RootDir = $ROOT_DIR
         WrapperState = @{
           NoUpdate                  = [bool]$NoUpdate
@@ -1193,6 +1490,7 @@ if ($dfsrDomains) {
   foreach ($domain in $dfsrDomains) {
     $collectorHealthParams['DfsrBacklogDomain'] = $domain
     $all_messages += & $healthCheckBlock -Payload @{
+      PathChecks = $pathChecks
       RootDir = $ROOT_DIR
       WrapperState = @{
         NoUpdate = $true
@@ -1203,6 +1501,8 @@ if ($dfsrDomains) {
   }
 }
 
+$mailScript = Join-Path $SCRIPT_BIN_DIR 'Send-Message.ps1'
+if (Test-Path -LiteralPath $mailScript) { Assert-HealthScriptPath $mailScript }
 Invoke-GetComputerHealthReporting `
   -Messages $all_messages `
   -NoSendReport:$NoSendReport `

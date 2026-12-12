@@ -236,6 +236,7 @@ Impact: low
 }
 '@ | Set-Content (Join-Path $healthTests 'HealthTest-RepeatFixture.ps1') -Encoding ASCII
     $payload = @{
+      PathChecks = 'function Test-PrivilegedProcess { $false }; function Assert-HealthScriptPath { param($Path) }'
       RootDir = $targetRoot
       WrapperState = @{ NoUpdate = $true; PushUpdate = $false; UpdateZipPath = ''; UpdateZipVersion = ''; ShowAsPostponedWindowDays = 150 }
       ChildHealthParams = @{ OutputObjects = $true; RunWithoutElevation = $true; OnlyTheseTests = @('HealthTest-RepeatFixture') }
