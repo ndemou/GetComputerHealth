@@ -1,6 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:37:08.686Z","completions":[]} -->
 
-`HealthTest-HyperVReplicationHealth` already checks replication health. The remaining candidate covers operational status, heartbeat, startup and shutdown settings, integration services, generation, and version.
+Compare running Hyper-V VMs against a baseline for operational status, heartbeat, startup and shutdown settings, integration services, generation, and version.
 
 ```
 function HealthTest-HyperVVMProperties {
@@ -50,3 +50,7 @@ FalsePositives: None.
     }
 }
 ```
+
+## References and review notes
+
+- Existing coverage: `HealthTest-HyperVReplicationHealth` already checks replication health.

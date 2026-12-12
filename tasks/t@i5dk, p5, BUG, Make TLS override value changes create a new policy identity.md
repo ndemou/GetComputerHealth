@@ -1,9 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:45.934Z","completions":[]} -->
 
-GitHub source: [#123](https://github.com/ndemou/GetComputerHealth/issues/123) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/123#issuecomment-7061940201)
-Related TAT task: [t@cuhb Check .NET Framework TLS defaults](./t%40cuhb%2C%20p5%2C%20FEATURE%2C%20Check%20.NET%20Framework%20TLS%20defaults.md)
-
-Confirmed by static review of `HealthTest-ListTlsRegistryOverrides.ps1`, `Convert-TextToLogRecord`, and `Log-Msg`. The first line contains only path/name; the value and registry type become comments and are excluded from the signature. A policy inventory can therefore keep suppressing a changed TLS configuration.
+`HealthTest-ListTlsRegistryOverrides` can keep suppressing a TLS setting after its value or registry type changes. The finding signature uses the first line, which contains only the registry path and value name. The value and type appear in the details, outside the signature.
 
 The stable-title behavior is explicitly documented and tested, but it conflicts with detecting configuration changes in a policy test. This is not a request to classify every override as insecure.
 
@@ -20,3 +17,9 @@ Test unchanged values, a value change, a type change, harmless formatting for su
 Regression risk is moderate because finding identities change intentionally. This remains worthwhile because otherwise security-relevant changes can be invisible. Keep the migration limited to this one policy test.
 
 Plan only. No code changed or tests run. Validate with the unit and smoke runners under Windows PowerShell 5.1.
+
+## References and review notes
+
+- Verification: Reviewed `HealthTest-ListTlsRegistryOverrides.ps1`, `Convert-TextToLogRecord`, and `Log-Msg` statically.
+- GitHub source: [#123](https://github.com/ndemou/GetComputerHealth/issues/123) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/123#issuecomment-7061940201)
+- Related TAT task: [t@cuhb Check .NET Framework TLS defaults](./t%40cuhb%2C%20p5%2C%20FEATURE%2C%20Check%20.NET%20Framework%20TLS%20defaults.md)

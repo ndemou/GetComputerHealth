@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:44.908Z","completions":[]} -->
 
-GitHub source: [#105](https://github.com/ndemou/GetComputerHealth/issues/105) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/105#issuecomment-7062068636)
-
-Confirmed: an interface with only non-DC DNS addresses is deliberately ignored, and another clean interface can then trigger "All interfaces ... use only DC IPs." That conclusion is false for the inspected set.
+`HealthTest-InterfaceDnsServersUseDcs` skips interfaces configured exclusively with non-DC DNS servers. One compliant interface can then trigger an incorrect overall `PASS`.
 
 A separate policy qualification matters: a non-DC DNS server can be intentionally configured to resolve AD zones. This test's DC-only rule should be explicit, not presented as a universal networking requirement.
 
@@ -17,3 +15,7 @@ Proposed fix:
 Tests: clean Ethernet plus public-DNS Wi-Fi, mixed address lists, inactive/excluded interfaces, and missing DC inventory.
 
 Priority P2; moderate false-positive risk unless scope/exclusions are defined first. Plan only. Validate unit, smoke, and integration runners in Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#105](https://github.com/ndemou/GetComputerHealth/issues/105) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/105#issuecomment-7062068636)

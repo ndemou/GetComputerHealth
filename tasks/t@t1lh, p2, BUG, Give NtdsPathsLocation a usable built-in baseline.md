@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:46.377Z","completions":[]} -->
 
-GitHub source: [#130](https://github.com/ndemou/GetComputerHealth/issues/130) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/130#issuecomment-7062166313)
-
-Confirmed: with no expected roots, both checks default to true and the result claims the paths are sane without a comparison. There is also a boundary issue in the existing prefix match: an expected D:\NTDS root can accept D:\NTDS-old.
+`HealthTest-NtdsPathsLocation` reports that database and log paths are sane without configured expected roots because both checks default to true. There is also a boundary issue in the existing prefix match: an expected D:\NTDS root can accept D:\NTDS-old.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: configured match/mismatch, no configuration, only one configured component, explicit overrides, inaccessible registry data, trailing separators, case differences, and D:\NTDS versus D:\NTDS-old.
 
 Priority P2; moderate risk, mainly shared configuration and path semantics. Implement with #102/#129. Plan only. Validate unit, smoke, and installed-runtime configuration handling under Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#130](https://github.com/ndemou/GetComputerHealth/issues/130) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/130#issuecomment-7062166313)

@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:45.084Z","completions":[]} -->
 
-GitHub source: [#110](https://github.com/ndemou/GetComputerHealth/issues/110) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/110#issuecomment-7062096690)
-
-Confirmed: HealthTest-RdpHardening reads NLA/certificate settings without first determining whether inbound RDP is enabled. The local checkout has newer severity wording than GitHub main, but both have this applicability problem.
+`HealthTest-RdpHardening` reports missing NLA or certificate settings even when inbound RDP is disabled.
 
 Proposed fix:
 
@@ -14,3 +12,8 @@ Proposed fix:
 Tests: disabled host without NLA/certificate, enabled-and-hardened, enabled-and-unhardened, unreadable/missing state, and conflicting local/policy values. Verify disabled hosts do not query certificate hardening unnecessarily.
 
 Priority P1 for common false-positive reduction; low to moderate risk because effective state must be read correctly. Plan only. Validate unit and smoke tests under Windows PowerShell 5.1; no RDP settings are to be changed.
+
+## References and review notes
+
+- Review notes: The local checkout had newer severity wording than GitHub `main` at review time. Both had the same applicability problem.
+- GitHub source: [#110](https://github.com/ndemou/GetComputerHealth/issues/110) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/110#issuecomment-7062096690)

@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:45.523Z","completions":[]} -->
 
-GitHub source: [#118](https://github.com/ndemou/GetComputerHealth/issues/118) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/118#issuecomment-7062101842)
-
-Confirmed: Get-DcDiagFailures returns only recognized English failure blocks. Zero recognized blocks and a complete successful run are indistinguishable, and native exit status is ignored.
+`Get-DcDiagFailures` only recognizes English failure blocks, so unrecognized results can look like a successful DCDIAG run. The caller also ignores the native exit status.
 
 Proposed fix:
 
@@ -17,3 +15,7 @@ Tests: complete English success/failure, localized unparsed output, partial bloc
 Priority P2 because the test is opt-in, with moderate parser/API-contract risk. The first implementation should eliminate false PASS on unknown output; full localization can follow separately.
 
 Plan only. Validate unit and smoke runners under Windows PowerShell 5.1 without enabling state-changing tests.
+
+## References and review notes
+
+- GitHub source: [#118](https://github.com/ndemou/GetComputerHealth/issues/118) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/118#issuecomment-7062101842)

@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:44.332Z","completions":[]} -->
 
-GitHub source: [#97](https://github.com/ndemou/GetComputerHealth/issues/97) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/97#issuecomment-7062062612)
-
-Confirmed: HealthTest-DnsForwarders tests Test-Connection, so it measures ICMP rather than DNS service behavior.
+`HealthTest-DnsForwarders` uses an ICMP ping to judge DNS service reachability. A forwarder can block ping and still answer DNS queries.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: ICMP blocked with DNS success, ICMP success with DNS timeout, refusal/NXDOMAIN, malformed response, multiple forwarders, and no configured forwarders. Assert ping is no longer a prerequisite.
 
 Priority P2; moderate regression risk due to probe policy and timeout semantics. Plan only. Validate unit, smoke, and integration runners in Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#97](https://github.com/ndemou/GetComputerHealth/issues/97) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/97#issuecomment-7062062612)

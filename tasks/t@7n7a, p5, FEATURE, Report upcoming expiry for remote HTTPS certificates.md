@@ -1,9 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:47.041Z","completions":[]} -->
 
-GitHub source: [#137](https://github.com/ndemou/GetComputerHealth/issues/137)
-Related TAT task: [t@ur96 Run eligible health tests once per domain or forest](./t%40ur96%2C%20p5%2C%20FEATURE%2C%20Run%20eligible%20health%20tests%20once%20per%20domain%20or%20forest.md)
-
-Here's how to use the function below
+Report when the certificate presented by a remote HTTPS endpoint is nearing expiry. Example use of `Get-SslCertificateDaysRemaining` follows.
 
 ```
 C:\> Get-SslCertificateDaysRemaining -Url https://wiki.enlogic.gr
@@ -119,3 +116,8 @@ function Get-SslCertificateDaysRemaining {
     }
 }
 ```
+
+## References and review notes
+
+- GitHub source: [#137](https://github.com/ndemou/GetComputerHealth/issues/137)
+- Related TAT task: [t@ur96 Run eligible health tests once per domain or forest](./t%40ur96%2C%20p5%2C%20FEATURE%2C%20Run%20eligible%20health%20tests%20once%20per%20domain%20or%20forest.md)

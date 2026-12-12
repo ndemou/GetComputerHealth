@@ -1,5 +1,7 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:37:08.860Z","completions":[]} -->
 
+Detect orphaned Hyper-V disks, configuration files, and state by comparing files on disk with the references of registered VMs.
+
 ```
 <#
 .SYNOPSIS

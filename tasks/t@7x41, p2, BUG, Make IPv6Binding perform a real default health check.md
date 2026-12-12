@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:46.470Z","completions":[]} -->
 
-GitHub source: [#131](https://github.com/ndemou/GetComputerHealth/issues/131) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/131#issuecomment-7062166875)
-
-Confirmed: the built-in no-argument run takes the inventory branch and reports PASS regardless of disabled bindings. A successful inventory is not proof of healthy IPv6 configuration.
+`HealthTest-IPv6Binding` takes the inventory branch and reports PASS regardless of disabled bindings. A successful inventory is not proof of healthy IPv6 configuration.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: normal runner defaults, enabled/disabled applicable adapters, explicit inventory mode, exclusions, disconnected adapters, empty discovery, null status, and query failure.
 
 Priority P2; moderate risk because changing the default adds findings and requires a clear adapter policy. Plan only. Validate unit, smoke, and representative read-only integration under Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#131](https://github.com/ndemou/GetComputerHealth/issues/131) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/131#issuecomment-7062166875)

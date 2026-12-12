@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:44.732Z","completions":[]} -->
 
-GitHub source: [#102](https://github.com/ndemou/GetComputerHealth/issues/102) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/102#issuecomment-7062067187)
-
-Confirmed: the normal runner invokes the function without RequiredKBs, so the current built-in check returns PASS without checking a baseline. I would not hard-code a timeless universal KB list; required and superseding updates depend on OS and servicing policy.
+The normal runner calls `HealthTest-HotfixBaseline` without `RequiredKBs`, so it reports `PASS` without comparing installed updates to a baseline. Required and superseding updates depend on OS and servicing policy.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: normal runner with and without configuration, configured missing KB, all present, explicit override, malformed file, Get-HotFix error, and installed-runtime path resolution. Ensure installation/update preserves user configuration.
 
 Priority P2; moderate risk due to shared configuration plumbing. Plan only. Validate unit, smoke, and installer/runtime integration under Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#102](https://github.com/ndemou/GetComputerHealth/issues/102) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/102#issuecomment-7062067187)

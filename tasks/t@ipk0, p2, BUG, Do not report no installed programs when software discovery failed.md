@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:43.742Z","completions":[]} -->
 
-GitHub source: [#83](https://github.com/ndemou/GetComputerHealth/issues/83) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/83#issuecomment-7062023565)
-
-Confirmed in `HealthTest-ListInstalledPrograms.ps1`. Registry/Appx failures become verbose messages, while the caller decides "no software" solely from the number of returned entries. This loses the distinction between empty and unreadable sources.
+`HealthTest-ListInstalledPrograms` can report that no software is installed after registry or Appx discovery fails. It logs those failures only as verbose messages and bases the empty result solely on the number of entries returned.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: all sources empty, populated success, missing optional source, partial failure retaining entries, and total failure. Mock registry access through the smallest practical seam and cover Appx exceptions.
 
 Priority P2; regression risk low to moderate because the helper's return contract needs care. Plan only, no implementation or test execution. Validate with the unit and smoke runners in Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#83](https://github.com/ndemou/GetComputerHealth/issues/83) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/83#issuecomment-7062023565)

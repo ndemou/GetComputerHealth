@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:46.031Z","completions":[]} -->
 
-GitHub source: [#124](https://github.com/ndemou/GetComputerHealth/issues/124) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/124#issuecomment-7062162232)
-
-Confirmed: ADInboundReplicationTopology suppresses both query types and conflates read failure with zero partners/connections. Its final flag also ignores NOTICE paths, allowing an overbroad all-DC PASS.
+`HealthTest-ADInboundReplicationTopology` suppresses both query types and conflates read failure with zero partners/connections. Its final flag also ignores NOTICE paths, allowing an overbroad all-DC PASS.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: both data sources present, genuinely absent expected replication, either query failing, both failing, mismatch NOTICE, one failed DC followed by a healthy DC, and single-DC topology.
 
 Priority P1 for infrastructure-result accuracy; low to moderate risk with topology fixtures. Plan only. Validate unit, smoke, and integration runners under Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#124](https://github.com/ndemou/GetComputerHealth/issues/124) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/124#issuecomment-7062162232)

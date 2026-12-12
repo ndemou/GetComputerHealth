@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:46.121Z","completions":[]} -->
 
-GitHub source: [#125](https://github.com/ndemou/GetComputerHealth/issues/125) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/125#issuecomment-7062162794)
-
-Confirmed, with an important qualification: completely unparsed repadmin output already emits FAILURE/WARNING rather than silently passing. The remaining risks are localized false diagnoses, partial parser coverage, ignored process exit codes, and a local RSAT result that cannot establish domain-wide health.
+`HealthTest-ADReplicationHealth` can misread localized or partially parsed `repadmin` output, ignores native exit codes, and uses local RSAT data that cannot establish domain-wide health.
 
 Proposed fix:
 
@@ -16,3 +14,8 @@ Proposed fix:
 Tests: healthy multi-DC data, partner failure, stale/unknown success time, one unreachable DC, local-only fallback, and English/localized native samples that cannot create false all-clear results.
 
 Priority P2 despite high impact, because replacing the evidence source has moderate to high coverage/regression risk. Plan only. Validate unit, smoke, and integration under Windows PowerShell 5.1.
+
+## References and review notes
+
+- Existing behavior: Completely unparsed `repadmin` output already emits `FAILURE` or `WARNING`.
+- GitHub source: [#125](https://github.com/ndemou/GetComputerHealth/issues/125) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/125#issuecomment-7062162794)

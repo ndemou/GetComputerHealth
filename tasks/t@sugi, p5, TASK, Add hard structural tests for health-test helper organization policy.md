@@ -1,10 +1,5 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:43.662Z","completions":[]} -->
 
-GitHub source: [#77](https://github.com/ndemou/GetComputerHealth/issues/77)
-Related TAT task: [t@tk1w Review the repository test suite](./t%40tk1w%2C%20p5%2C%20TASK%2C%20Review%20the%20repository%20test%20suite.md)
-
-## Goal
-
 Add automated tests that verify the hard constraints for code under `health-tests` are being met.
 
 Definitions used by the policy:
@@ -132,3 +127,8 @@ Create a new Pester file:
 - `tests/Unit/HealthTestOrganization.Tests.ps1`
 
 Keep help-block formatting tests in the existing `tests/Unit/HealthTestHelpBlock.Tests.ps1`.
+
+## References and review notes
+
+- GitHub source: [#77](https://github.com/ndemou/GetComputerHealth/issues/77)
+- Related TAT task: [t@tk1w Review the repository test suite](./t%40tk1w%2C%20p5%2C%20TASK%2C%20Review%20the%20repository%20test%20suite.md)

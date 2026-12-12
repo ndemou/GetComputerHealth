@@ -1,9 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:45.720Z","completions":[]} -->
 
-GitHub source: [#120](https://github.com/ndemou/GetComputerHealth/issues/120) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/120#issuecomment-7062160373)
-Related TAT task: [t@hew1 Detect the local hardware clock on non-English Windows](./t%40hew1%2C%20p5%2C%20BUG%2C%20Detect%20the%20local%20hardware%20clock%20on%20non-English%20Windows.md)
-
-Confirmed: Is-DCSource accepts any hostname ending in the AD domain. It can also accept an unrelated FQDN by matching only its short-name prefix. Neither proves that the source is a discovered DC.
+Is-DCSource accepts any hostname ending in the AD domain. It can also accept an unrelated FQDN by matching only its short-name prefix. Neither proves that the source is a discovered DC.
 
 Proposed fix:
 
@@ -16,3 +13,8 @@ Proposed fix:
 Tests: actual DC FQDN, short name, trailing dot, same-domain member server, same short prefix in another domain, failed discovery, and relevant PDC/member cases.
 
 Priority P2; moderate regression risk because incomplete discovery and legitimate AD hierarchy choices need care. Plan only. Validate unit, smoke, and integration runners in Windows PowerShell 5.1 without changing time-service configuration.
+
+## References and review notes
+
+- GitHub source: [#120](https://github.com/ndemou/GetComputerHealth/issues/120) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/120#issuecomment-7062160373)
+- Related TAT task: [t@hew1 Detect the local hardware clock on non-English Windows](./t%40hew1%2C%20p5%2C%20BUG%2C%20Detect%20the%20local%20hardware%20clock%20on%20non-English%20Windows.md)

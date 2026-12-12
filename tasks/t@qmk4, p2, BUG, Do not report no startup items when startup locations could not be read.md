@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:43.881Z","completions":[]} -->
 
-GitHub source: [#87](https://github.com/ndemou/GetComputerHealth/issues/87) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/87#issuecomment-7062027079)
-
-Partly confirmed, with a distinction in the current code. Startup-folder enumeration uses SilentlyContinue and can produce the false empty PASS described. Registry reads do not all suppress errors: the normal runner sets ErrorActionPreference=Stop, so some registry failures abort the test instead. The broader need to preserve partial results and identify failed locations is valid.
+`HealthTest-ListStartupItems` can report no startup items after a Startup folder enumeration fails. Some registry failures instead abort the test because the runner sets `ErrorActionPreference=Stop`. Both paths can lose findings from readable locations.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: complete success, truly empty/missing locations, folder access denied, registry access denied, one successful location alongside failures, and all locations failing.
 
 Priority P2; low to moderate regression risk, mostly around missing-location semantics and policy suppression. Plan only. Validate with unit and smoke runners under Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#87](https://github.com/ndemou/GetComputerHealth/issues/87) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/87#issuecomment-7062027079)

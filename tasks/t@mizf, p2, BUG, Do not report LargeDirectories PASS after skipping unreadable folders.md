@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:43.813Z","completions":[]} -->
 
-GitHub source: [#84](https://github.com/ndemou/GetComputerHealth/issues/84) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/84#issuecomment-7062024396)
-
-Confirmed in `HealthTest-LargeDirectories.ps1`. Both failed root resolution and failed child enumeration are discarded. The final PASS only checks whether a large directory was returned.
+`HealthTest-LargeDirectories` can report `PASS` after skipping unreadable folders. Failed root resolution and child enumeration are discarded, and the final result checks only whether a large directory was returned.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: complete empty scan, detected large directory, unreadable root, unreadable child with a readable sibling, and configured skips whose contents are never enumerated. Use temporary fixtures and mocked read errors.
 
 Priority P2; regression risk low to moderate, mainly excessive warnings from expected access restrictions. Plan only. Validate with unit and smoke runners in Windows PowerShell 5.1; no real whole-drive scan is needed for regression tests.
+
+## References and review notes
+
+- GitHub source: [#84](https://github.com/ndemou/GetComputerHealth/issues/84) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/84#issuecomment-7062024396)

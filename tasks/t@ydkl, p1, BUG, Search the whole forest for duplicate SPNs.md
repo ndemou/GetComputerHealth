@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:44.563Z","completions":[]} -->
 
-GitHub source: [#100](https://github.com/ndemou/GetComputerHealth/issues/100) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/100#issuecomment-7062064915)
-
-Confirmed: HealthTest-DuplicateSpn declares Forest scope but queries Get-ADObject without selecting other domains. There is a second related trap: owners are deduplicated by sAMAccountName when available, so two different domains containing the same account name could still collapse into one owner after a naive forest-wide fix.
+HealthTest-DuplicateSpn declares Forest scope but queries Get-ADObject without selecting other domains. There is a second related trap: owners are deduplicated by sAMAccountName when available, so two different domains containing the same account name could still collapse into one owner after a naive forest-wide fix.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: same-domain and cross-domain duplicates, equal sAMAccountName on different objects, one object returned twice, case variants, clean multi-domain forest, and a failed domain query.
 
 Priority P1 for detection correctness, but implement after the smallest fixes because forest enumeration has moderate runtime/coverage risk. Plan only. Validate unit, smoke, and integration runners with mocked multi-domain data in Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#100](https://github.com/ndemou/GetComputerHealth/issues/100) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/100#issuecomment-7062064915)

@@ -1,5 +1,7 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:37:08.095Z","completions":[]} -->
 
+Reduce the size of interactive HTML reports by storing each finding as an ordered array of values.
+
 Instead of including the findings in this fat "fieldname:value" format:
 ```
 [

@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:43.964Z","completions":[]} -->
 
-GitHub source: [#89](https://github.com/ndemou/GetComputerHealth/issues/89) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/89#issuecomment-7062029688)
-
-Confirmed in `HealthTest-DnsScavenging.ps1`. A failed zone-aging query leaves $ai null, then enters the same branch as an explicit AgingEnabled=false result.
+`HealthTest-DnsScavenging` reports DNS zone aging as disabled when a query fails. A failed query leaves `$ai` null, which takes the same branch as `AgingEnabled = $false`.
 
 Proposed fix:
 
@@ -14,3 +12,8 @@ Proposed fix:
 Tests: enabled, explicitly disabled, query error, empty/missing AgingEnabled, and a failed zone followed by a disabled zone. Assert an error never says that aging is disabled and never permits the overall PASS.
 
 Priority P2; low regression risk. Plan only. Validate using mocked DNS cmdlets with the unit and smoke runners under Windows PowerShell 5.1.
+
+## References and review notes
+
+- Verification: Reviewed `HealthTest-DnsScavenging.ps1`.
+- GitHub source: [#89](https://github.com/ndemou/GetComputerHealth/issues/89) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/89#issuecomment-7062029688)

@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:44.410Z","completions":[]} -->
 
-GitHub source: [#98](https://github.com/ndemou/GetComputerHealth/issues/98) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/98#issuecomment-7062063574)
-
-Confirmed: HealthTest-DnsRecursionConfig reports PASS when any of three queries returns an object, without validating the values. I do not recommend inventing one universal recursion/cache/EDNS baseline; authoritative-only and recursive DNS servers have different requirements.
+HealthTest-DnsRecursionConfig reports PASS when any of three queries returns an object, without validating the values. I do not recommend inventing one universal recursion/cache/EDNS baseline; authoritative-only and recursive DNS servers have different requirements.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: two different recursion configurations produce different identities, unchanged values remain stable, missing properties are unknown, and one failed query does not hide readable settings.
 
 Priority P2; moderate regression risk because this changes classification and policy behavior. Plan only. Validate metadata, policy-runner, unit, and smoke tests in Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#98](https://github.com/ndemou/GetComputerHealth/issues/98) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/98#issuecomment-7062063574)

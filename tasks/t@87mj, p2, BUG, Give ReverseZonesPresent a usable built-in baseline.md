@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:46.295Z","completions":[]} -->
 
-GitHub source: [#129](https://github.com/ndemou/GetComputerHealth/issues/129) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/129#issuecomment-7062165723)
-
-Confirmed: normal no-argument invocation cannot enforce an expected-zone list and currently labels even an empty inventory PASS. There is no universal reverse-zone list that would be correct for every installation.
+The default `HealthTest-ReverseZonesPresent` run cannot enforce an expected-zone list and reports `PASS` even for an empty inventory. There is no universal reverse-zone list that would be correct for every installation.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: normal runner with configured and unconfigured baselines, explicit override, missing/present zones, case/trailing-dot variants, IPv6 reverse zones, malformed configuration, and discovery failure.
 
 Priority P2; moderate risk due to the shared configuration dependency. Implement together with #102 and #130. Plan only. Validate unit, smoke, and installed-runtime configuration handling under Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#129](https://github.com/ndemou/GetComputerHealth/issues/129) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/129#issuecomment-7062165723)

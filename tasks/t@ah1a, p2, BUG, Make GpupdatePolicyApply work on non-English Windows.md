@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:45.626Z","completions":[]} -->
 
-GitHub source: [#119](https://github.com/ndemou/GetComputerHealth/issues/119) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/119#issuecomment-7062102485)
-
-Confirmed: GpupdatePolicyApply searches English success sentences and never checks native exit status. A successful localized refresh can be labeled failed.
+GpupdatePolicyApply searches English success sentences and never checks native exit status. A successful localized refresh can be labeled failed.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: English/localized completion, nonzero exit, process-start failure, incomplete/timeout outcome, SYSTEM, interactive user, and failed secure-channel check. Mock every gpupdate invocation.
 
 Priority P2; moderate risk because completion semantics and execution context matter. Plan only. Validate unit and smoke runners under Windows PowerShell 5.1 without enabling real state-changing tests.
+
+## References and review notes
+
+- GitHub source: [#119](https://github.com/ndemou/GetComputerHealth/issues/119) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/119#issuecomment-7062102485)

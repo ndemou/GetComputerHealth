@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:44.991Z","completions":[]} -->
 
-GitHub source: [#108](https://github.com/ndemou/GetComputerHealth/issues/108) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/108#issuecomment-7062096078)
-
-Partly fixed already. Current main exempts a Ready task that has never run, has no missed runs, and has one enabled non-repeating TimeTrigger with a future StartBoundary. Existing tests cover that exemption. The report remains valid for monthly/annual schedules: the general stale branch still compares only LastRunTime with StaleDays.
+`HealthTest-ScheduledTasks` can mark healthy monthly or annual tasks stale because its general stale check compares `LastRunTime` only with `StaleDays`.
 
 Proposed fix:
 
@@ -15,3 +13,8 @@ Proposed fix:
 Tests: daily overdue, healthy monthly/annual, future first run, multiple triggers, DST boundary, expired one-shot task, and uncertain schedule. Freeze the clock in tests.
 
 Priority P2; moderate to high regression risk. Plan only. Validate existing scheduled-task tests plus unit, smoke, and integration under Windows PowerShell 5.1.
+
+## References and review notes
+
+- Existing coverage: The future-first-run exemption applies to a `Ready` task that has never run, has no missed runs, and has one enabled non-repeating `TimeTrigger` with a future `StartBoundary`. Existing tests cover that exemption.
+- GitHub source: [#108](https://github.com/ndemou/GetComputerHealth/issues/108) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/108#issuecomment-7062096078)

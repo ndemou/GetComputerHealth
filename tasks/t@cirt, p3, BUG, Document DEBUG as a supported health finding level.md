@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:44.178Z","completions":[]} -->
 
-GitHub source: [#92](https://github.com/ndemou/GetComputerHealth/issues/92) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/92#issuecomment-7062033377)
-
-Confirmed as a documentation mismatch. The contributor guide omits DEBUG, while Log-Msg accepts debug and DcDnsRegistration emits it. Debug visibility is controlled by the existing Hide setting.
+The contributor guide omits `DEBUG` from the supported finding levels, even though `Log-Msg` accepts it and `HealthTest-DcDnsRegistration` emits it. The existing `Hide` setting controls visibility.
 
 Proposed fix:
 
@@ -14,3 +12,7 @@ Proposed fix:
 Validation: review documentation links and existing level-parser tests. Add a parser case only if DEBUG acceptance is currently untested; avoid a test that merely checks one documentation sentence.
 
 Priority P3; very low regression risk. Bundle with #90 and #91. Plan only, no code changed or tests run.
+
+## References and review notes
+
+- GitHub source: [#92](https://github.com/ndemou/GetComputerHealth/issues/92) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/92#issuecomment-7062033377)

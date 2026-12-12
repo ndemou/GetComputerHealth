@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:45.340Z","completions":[]} -->
 
-GitHub source: [#114](https://github.com/ndemou/GetComputerHealth/issues/114) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/114#issuecomment-7062098543)
-
-Confirmed: the SYSVOL "manifest" is only file count plus total length. Equal-sized different content or filenames can pass, and enumeration errors are suppressed.
+`HealthTest-SysvolContentConsistency` compares only file count and total length. Equal-sized different content or filenames can pass, and enumeration errors are suppressed.
 
 Proposed fix:
 
@@ -16,3 +14,7 @@ Proposed fix:
 Tests: equal trees in different enumeration orders, rename/add/delete, changed bytes with identical size, partial reads, missing root, and concurrent modification.
 
 Priority P2, with high diagnostic value but moderate to high runtime/false-positive risk. Plan only. Validate temporary-tree unit fixtures plus smoke/integration in Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#114](https://github.com/ndemou/GetComputerHealth/issues/114) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/114#issuecomment-7062098543)

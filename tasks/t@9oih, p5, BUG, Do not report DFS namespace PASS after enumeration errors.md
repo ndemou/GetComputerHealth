@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:44.816Z","completions":[]} -->
 
-GitHub source: [#103](https://github.com/ndemou/GetComputerHealth/issues/103) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/103#issuecomment-7061936550)
-
-Confirmed by static review of `health-tests/HealthTest-DfsNamespaceEnumerate.ps1`. Both DFSN queries use `SilentlyContinue`. A root-query error reaches the no-roots PASS, and a folder-query error is counted as zero before the final PASS.
+`HealthTest-DfsNamespaceEnumerate` can report `PASS` after a root or folder query fails. Both queries use `SilentlyContinue`, so a failed root lookup looks empty and a failed folder lookup is counted as zero.
 
 Proposed fix:
 
@@ -16,3 +14,8 @@ Add mocked Pester cases for no roots, a root with no folders, successful enumera
 Regression risk is low. Queries remain read-only; the important compatibility check is the folder-query argument and successful empty-result behavior.
 
 Plan only. No code changed or tests run. Validate with the unit, smoke, and integration runners under Windows PowerShell 5.1.
+
+## References and review notes
+
+- Verification: Reviewed `health-tests/HealthTest-DfsNamespaceEnumerate.ps1` statically.
+- GitHub source: [#103](https://github.com/ndemou/GetComputerHealth/issues/103) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/103#issuecomment-7061936550)

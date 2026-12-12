@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:46.924Z","completions":[]} -->
 
-GitHub source: [#136](https://github.com/ndemou/GetComputerHealth/issues/136) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/136#issuecomment-7062170712)
-
-Confirmed: the default result claims every AD site has a GC but only enumerates the current domain's DCs. It can both miss sites in other domains and falsely reject a shared site whose GC belongs to another domain.
+`HealthTest-GcPlacement` claims forest-wide coverage but only enumerates the current domain's DCs. It can miss sites in other domains or falsely flag a shared site whose GC belongs to another domain.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: multiple domains, a site appearing only in another domain, a shared site with its GC in another domain, a confirmed site without a GC, an unreachable domain, an empty site, empty discovery, and domain-only mode.
 
 Priority P2; moderate risk due to cross-domain coverage and site-policy semantics. Plan only. Validate unit and smoke, followed by read-only multi-domain integration under Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#136](https://github.com/ndemou/GetComputerHealth/issues/136) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/136#issuecomment-7062170712)

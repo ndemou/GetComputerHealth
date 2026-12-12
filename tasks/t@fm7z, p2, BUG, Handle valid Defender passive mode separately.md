@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:46.838Z","completions":[]} -->
 
-GitHub source: [#135](https://github.com/ndemou/GetComputerHealth/issues/135) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/135#issuecomment-7062170008)
-
-Confirmed: all feature checks assume Normal mode, so passive mode produces a cascade of failures without evaluating the active-protection arrangement. Passive mode alone also does not prove that another healthy antivirus is active. Microsoft documents different client/server requirements and behavior: [Defender compatibility](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility).
+`HealthTest-DefenderStatus` applies Normal-mode expectations to passive Defender, producing multiple failures without checking which product provides active protection. Passive mode alone does not establish that another healthy antivirus is active.
 
 Proposed fix:
 
@@ -16,3 +14,8 @@ Proposed fix:
 Tests: active healthy/broken Defender, confirmed valid passive mode, passive mode with unavailable protection evidence, confirmed no protection, other/unknown operating mode, status-query error, and passive signature freshness.
 
 Priority P2; moderate to high risk because supported third-party evidence and client/server behavior differ. Plan only. Validate unit and smoke with mocked providers, followed by representative read-only integration under Windows PowerShell 5.1.
+
+## References and review notes
+
+- Reference: [Microsoft Defender compatibility on clients and servers](https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-compatibility).
+- GitHub source: [#135](https://github.com/ndemou/GetComputerHealth/issues/135) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/135#issuecomment-7062170008)

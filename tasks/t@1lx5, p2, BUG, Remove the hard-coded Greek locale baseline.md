@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:44.646Z","completions":[]} -->
 
-GitHub source: [#101](https://github.com/ndemou/GetComputerHealth/issues/101) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/101#issuecomment-7062066390)
-
-Confirmed: DefaultLocale is Essential on all hosts, but treats Greek ACP/OEMCP 1253/737 as the universal healthy baseline. This is an organization-specific compatibility requirement, not a general Windows health rule.
+DefaultLocale is Essential on all hosts, but treats Greek ACP/OEMCP 1253/737 as the universal healthy baseline. This is an organization-specific compatibility requirement, not a general Windows health rule.
 
 Proposed fix:
 
@@ -15,3 +13,7 @@ Proposed fix:
 Tests: Greek matching/mismatching baseline, English matching baseline, no baseline, another locale, and unreadable/malformed configuration through normal runner invocation.
 
 Priority P2; moderate migration risk because existing deployments may intentionally depend on the Greek rule. Document the explicit baseline needed to retain that behavior. Plan only. Validate unit, smoke, and configuration/installer integration in Windows PowerShell 5.1.
+
+## References and review notes
+
+- GitHub source: [#101](https://github.com/ndemou/GetComputerHealth/issues/101) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/101#issuecomment-7062066390)

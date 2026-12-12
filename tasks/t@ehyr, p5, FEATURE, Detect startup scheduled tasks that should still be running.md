@@ -1,6 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:37:08.515Z","completions":[]} -->
 
-Detect Scheduled Tasks that are configure to run on boot and are expected be running continously but are not running at the moment.
+Detect scheduled tasks that start at boot and should still be running but have stopped.
 ```
 function Get-InactiveStartupTask {
     <#

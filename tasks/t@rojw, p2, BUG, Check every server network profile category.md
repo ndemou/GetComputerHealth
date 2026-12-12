@@ -1,8 +1,6 @@
 <!-- tat-metadata: {"version":2,"created_at":"2026-11-22T17:42:45.825Z","completions":[]} -->
 
-GitHub source: [#122](https://github.com/ndemou/GetComputerHealth/issues/122) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/122#issuecomment-7062161693)
-
-Confirmed as a coverage gap in NetworkConnectionProfiles: the code only asks whether any server profile matches the expected category. One detail in the report is overstated: the current PASS says "Found interface on expected NLA category", which is literally true for a mixed set; it does not explicitly claim every profile passed. The unexpected profiles are still omitted.
+`HealthTest-NetworkConnectionProfiles` reports a matching category as soon as any server profile matches. A second active profile with the wrong category can go unreported.
 
 Proposed fix:
 
@@ -15,3 +13,8 @@ Proposed fix:
 Tests: mixed DomainAuthenticated/Public profiles, all matching, inactive profile, configured special-purpose exception, standalone server, workstation, and failed discovery.
 
 Priority P2; moderate false-positive risk until interface expectations are explicit. Plan only. Validate unit, smoke, and integration under Windows PowerShell 5.1; never restart adapters during tests.
+
+## References and review notes
+
+- Review notes: The existing PASS says “Found interface on expected NLA category” and does not claim that every profile passed.
+- GitHub source: [#122](https://github.com/ndemou/GetComputerHealth/issues/122) · [ndemou’s instructions](https://github.com/ndemou/GetComputerHealth/issues/122#issuecomment-7062161693)
