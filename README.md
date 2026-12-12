@@ -1,5 +1,8 @@
 # Introduction
 
+> [!WARNING]
+> **Version 9.0.0 changes permissions throughout `C:\IT`.** Use this location only for a dedicated administrator tree. An elevated install or update in or below `C:\IT` sets the owner to BUILTIN\Administrators and grants full control only to that group and SYSTEM. This includes **all sibling folders and files**, even those unrelated to GetComputerHealth. Other accounts, including service accounts, lose access. Use another location if you need to preserve their permissions.
+
 **Get-ComputerHealth** is a **production-ready, lightweight, secure, and extensible** PowerShell toolkit that **installs in a flash**. It scans your server, workstation, or fleet of domain servers for **more than a hundred health indicators**.
 
 These include issues such as low RAM, missing updates, disk errors, and failed logins. They also include configuration changes, such as newly installed software, a TCP port that started listening, a host that stopped responding to pings, or a host that stopped accepting connections.
@@ -42,6 +45,16 @@ GetComputerHealth is intentionally smaller and focused on Windows administration
 Examples include AD/GPO consistency, DNS/DHCP configuration hygiene, local hardening baselines, pending reboot/VSS/WMI/driver checks, unexpected open ports, stopped services, newly installed software, and others.
 
 # Security
+
+## Upgrading to 9.0.0
+
+The first elevated update under `C:\IT` secures the tree before the normal path checks. This includes updates initiated remotely. The launcher can start the migration before it reads the automatic update setting. Use `-NoUpdate` to skip this step for a run. Other installation locations keep their existing permissions and path requirements.
+
+- Before changing permissions, the migration inventories the tree and saves the previous owners and DACLs as tab-separated paths and SDDL in `%ProgramFiles%\GetComputerHealth-AclBackups\IT-<guid>.tsv`. Keep that file for recovery. It contains permission data only.
+- Junctions, symbolic links, hard links and inaccessible objects can stop the upgrade. Resolve the cause and retry. A failed write can leave some ACLs changed. The updater writes `IT-v9.complete` in the backup directory only after verification. Later runs normally skip the recursive pass.
+- Review existing scripts and configuration if ordinary users previously had write access. Changing permissions cannot establish the integrity of pre-existing contents. If an older launcher already refuses to start, use a trusted copy of the new updater from a protected location, or have an administrator repair the installation first.
+- When resuming an elevated update staged by 8.18.0 outside the protected cache, the updater downloads the same tag again from `ndemou/GetComputerHealth` or verifies the supplied manual ZIP against its original hash. For a different release source, use a trusted manual ZIP.
+- Disk format 9 prevents a normal downgrade to 8.x.
 
 By default, `Invoke-GetComputerHealth.ps1` checks for updates before running health tests. The updater downloads and installs the selected GitHub release when it is not already installed. You can select another GitHub repository that publishes compatible release packages by setting `RepoUrl` in `config\gch.psd1`.
 

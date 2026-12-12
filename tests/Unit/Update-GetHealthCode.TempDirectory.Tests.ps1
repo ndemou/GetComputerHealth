@@ -23,6 +23,8 @@
       'ConvertTo-GchPsd1Text',
       'Write-GchConfigFilesFromInstallConfig',
       'New-UpdateStagingDirectory',
+      'Repair-GchITDirectory',
+      'Expand-LegacyUpdateStage',
       'Assert-HealthScriptPath',
       'Get-GchDefaultConfigText',
       'Ensure-GchConfigFile',
@@ -59,6 +61,52 @@
       }
 
       . ([scriptblock]::Create($funcAst.Extent.Text))
+    }
+  }
+
+  Context 'Major version 9 transition' {
+    BeforeAll {
+      # Never exercise live ACL changes in the routine test suite.
+      function Test-PrivilegedProcess { return $false }
+      function Expand-GetComputerHealthLatestRelease { param($Release, $TempPath, $ZipCacheDir, [switch]$ForceDownload) }
+      function Get-UpdateFileSha256 { param($Path) }
+    }
+
+    It 'only requires administrator privileges inside the dedicated IT tree' {
+      Repair-GchITDirectory -InstallRoot 'C:\IT-old\GCH'
+      Repair-GchITDirectory -InstallRoot 'D:\IT\GCH'
+      { Repair-GchITDirectory -InstallRoot 'C:\IT' } | Should -Throw '*Administrator rights*'
+      { Repair-GchITDirectory -InstallRoot 'C:\it\GCH' } | Should -Throw '*Administrator rights*'
+      { Repair-GchITDirectory -InstallRoot 'C:\IT\..\Windows' } | Should -Throw '*ambiguous*'
+    }
+
+    It 'selects the ACL migration directly from disk format 7 and declares rollback folders for 8.x' {
+      $migrations = @(Get-DiskFormatMigrationScripts -MigrationDir (Join-Path $repoRoot 'disk-format-migrations') -SourceDiskFormat 7 -TargetCodeVersion 9)
+      $migrations[-1].Version | Should -Be 9
+      $manifest = Read-DiskFormatMigrationManifest -ScriptPath $migrations[-1].Path
+      $manifest.ModifiedTopFolders | Should -Contain 'acl-history'
+      $manifest.NewTopFolders | Should -Contain 'acl-history'
+    }
+
+    It 'rebuilds the selected GitHub tag without trusting the legacy extraction or cache URL' {
+      Mock Expand-GetComputerHealthLatestRelease { @{ RootPath = $TestDrive } }
+      Mock Get-UpdateFileSha256 { 'same' }
+      $stage = @{ Marker = 'ndemou/GetComputerHealth|v9.0.0|123'; RootPath = 'C:\untrusted' }
+      $result = Expand-LegacyUpdateStage -Stage $stage -TempPath $TestDrive -ZipCacheDir $TestDrive
+      $result.RootPath | Should -Be $TestDrive
+      Should -Invoke Expand-GetComputerHealthLatestRelease -Times 1 -Exactly -ParameterFilter {
+        $ForceDownload -and $Release.id -eq '123' -and
+          $Release.zipball_url -eq 'https://api.github.com/repos/ndemou/GetComputerHealth/zipball/v9.0.0'
+      }
+    }
+
+    It 'rejects unknown release sources and changed manual archives before extraction' {
+      $stage = @{ Marker = 'different/repo|v9.0.0|1' }
+      { Expand-LegacyUpdateStage -Stage $stage -TempPath $TestDrive } | Should -Throw '*Cannot identify*'
+      $manual = Join-Path $TestDrive 'manual.zip'
+      Set-Content -LiteralPath $manual -Value 'changed'
+      $stage.Marker = 'manual-zip|v9.0.0|' + ('0' * 64)
+      { Expand-LegacyUpdateStage -Stage $stage -TempPath $TestDrive -ManualZip $manual } | Should -Throw '*SHA-256 mismatch*'
     }
   }
 

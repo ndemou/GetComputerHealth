@@ -262,7 +262,7 @@ Write-Step 'Rebasing local main onto origin/main'
 git pull --rebase origin main | Out-Host
 Assert-NativeCommandSucceeded -Operation 'Rebasing local main onto origin/main' -ExitCode $LASTEXITCODE
 
-Write-Step 'Checking shared functions in the health checker, launcher and updater'
+Write-Step 'Checking shared functions in all GetComputerHealth release scripts'
 $syncScript = Join-Path $ScriptsRepoRoot 'release\Sync-EmbeddedFunctions.ps1'
 & $syncScript -Check -UpdaterOnly -GetComputerHealthRoot $repoRoot
 

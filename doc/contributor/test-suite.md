@@ -492,8 +492,8 @@ If you are preparing a release:
 
 ### Shared functions
 
-This repository owns `Get-ComputerHealth.ps1`, `Invoke-GetComputerHealth.ps1`
-and `Update-GetHealthCode.ps1`. Edit their application logic here. Edit the
+This repository owns the checker, launcher, updater, installer and version 9
+migration. Edit their application logic here. Edit the
 shared functions in their generated regions at
 [ndemou/scripts](https://github.com/ndemou/scripts/blob/master/release/common-functions.ps1).
 Use a trusted checkout of that repository beside GetComputerHealth. From the
@@ -504,9 +504,9 @@ GetComputerHealth root, run
 ..\scripts\release\Sync-EmbeddedFunctions.ps1 -Check -GetComputerHealthRoot .
 ```
 
-Review both diffs. The update refreshes all three generated regions and
+Review both diffs. The update refreshes the generated regions and
 replaces the entire downstream updater in `scripts`. The release command
-uses `-Check -UpdaterOnly` to check all three generated regions after the
+uses `-Check -UpdaterOnly` to check every GetComputerHealth target after the
 pull and before the version bump, even with `-SkipTests`. Use
 `-ScriptsRepoRoot` for another checkout location. Normal tests and installed
 scripts run independently of the companion checkout.
