@@ -46,6 +46,24 @@ Examples include AD/GPO consistency, DNS/DHCP configuration hygiene, local harde
 
 # Security
 
+## Check the path to the maintenance script
+
+After upgrading the path validators, run a trusted copy from the installed `bin` directory in an elevated Windows PowerShell session.
+
+```powershell
+& 'C:\IT\Get-ComputerHealth\bin\Test-GchPath.ps1'
+```
+
+The command takes no parameters. It checks every component from the drive root through the script file. Under `X:\IT` it manages that directory and the remaining components on this path. Elsewhere it manages `bin`, this file and an immediate installation parent named `Get-ComputerHealth` or `GetComputerHealth`. The drive root and shared ancestors must already pass the protection checks. No existing siblings or other branches are updated or certified.
+
+- With the expected conditional ACLs already in place, the command confirms success and stops.
+- With only the exact protected administrator-only ACLs from 9.0.0 left to upgrade, it **enables read-only browsing automatically**. An interactive local administrator with a filtered token can list folders and read files. Elevated administrators and SYSTEM retain Full Control. Ordinary interactive users are denied access.
+- If any managed component needs another repair, the command displays the entire plan and waits for `y` or `yes`. Press Enter to leave everything untouched. Review the grants that will be removed, especially those used by services.
+
+Before writing, the tool backs up the affected owners and DACLs to `%ProgramFiles%\GetComputerHealth-AclBackups\Path-<guid>.tsv`. It verifies each change and rechecks the full path. A failure can leave partial changes. Keep the backup for recovery.
+
+New children normally inherit the rules. Existing protected files from 9.0.0 keep their own permissions. The conditional Deny must stay ahead of the Interactive read grants. Removing just that Deny could expose files to ordinary users. Older validators can reject these ACLs, so update them first. If untrusted users could previously write to this path, verify the script contents independently before running it elevated.
+
 ## Upgrading to 9.0.0
 
 The first elevated update under `C:\IT` secures the tree before the normal path checks. This includes updates initiated remotely. The launcher can start the migration before it reads the automatic update setting. Use `-NoUpdate` to skip this step for a run. Other installation locations keep their existing permissions and path requirements.

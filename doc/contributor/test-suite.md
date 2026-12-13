@@ -294,6 +294,12 @@ Important note:
 
 These live under [`tests/Unit`](../../tests/Unit).
 
+### [`tests/Unit/Test-GchPath.Tests.ps1`](../../tests/Unit/Test-GchPath.Tests.ps1)
+
+Checks the boundary between shared ancestors and managed installation paths, recognition of the strict v9 and conditional ACLs, and refusal of altered or missing Deny rules. Uses in-memory descriptors and a mocked ancestor check.
+
+For end-to-end testing, use a dedicated installation fixture on an isolated Windows host. Redirect backups into the fixture. Verify cancellation before any writes, automatic conversion of only strict ACLs, explicit confirmation for other repairs, saved owners and DACLs, and a second run with no changes. Compare the stored ACLs on existing siblings and check inheritance on new children.
+
 ### [`tests/Unit/Resolve-ExecutablePath.Tests.ps1`](../../tests/Unit/Resolve-ExecutablePath.Tests.ps1)
 
 This test file checks executable path resolution behavior.
