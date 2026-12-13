@@ -129,6 +129,39 @@ Describe 'Standalone GetComputerHealth path check' {
             Should -Invoke Save-GchAclBackup -Times 0
         }
 
+        It 'repairs an insecure tree with AutoFix and leaves its sibling alone' {
+            # Exercise the real handle-based writes as the test user. Keep all
+            # grants and the backup in TestDrive, without requiring elevation.
+            $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $sibling = Join-Path $TestDrive 'sibling.txt'
+            [IO.File]::WriteAllText($sibling, 'untouched')
+            $before = (Get-Acl -LiteralPath $sibling).Sddl
+            $snapshot = Join-Path $TestDrive 'owners-and-dacls.tsv'
+            Mock Get-AdminReadDescriptor {
+                $flags = if ($Directory) { 'OICI' } else { '' }
+                [Security.AccessControl.RawSecurityDescriptor]::new("O:$($sid)D:P(A;$flags;FA;;;$sid)")
+            }
+            Mock Save-GchAclBackup {
+                [IO.File]::WriteAllLines($snapshot, [string[]]@($Changes | ForEach-Object { $_.Path + [char]9 + $_.Before }))
+                $snapshot
+            }
+            $original = [GchPathAcl]::Scan(@($testRoot), $true)
+            Invoke-PathSecurityPlan -Paths $testRoot -AutoFix -Recurse
+            Should -Invoke Read-Host -Times 0
+            Should -Invoke Assert-ProtectedFilePath -Times 2 -Exactly -ParameterFilter { $Path -eq $TestDrive }
+            Should -Invoke Assert-ProtectedFilePath -Times 1 -Exactly -ParameterFilter { $Path -eq $testRoot }
+            $saved = [IO.File]::ReadAllLines($snapshot)
+            $saved.Count | Should -Be 3
+            foreach ($item in $original) {
+                $saved | Should -Contain ($item.Path + [char]9 + $item.Before)
+                $actual = Get-Acl -LiteralPath $item.Path
+                $actual.AreAccessRulesProtected | Should -BeTrue
+                $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -Be $sid
+                $actual.Access.Count | Should -Be 1
+            }
+            (Get-Acl -LiteralPath $sibling).Sddl | Should -Be $before
+        }
+
         It 'reaches backup without prompting only when AutoFix is used' {
             { Invoke-PathSecurityPlan -Paths $testRoot -AutoFix -Recurse } | Should -Throw '*backup boundary*'
             Should -Invoke Read-Host -Times 0
