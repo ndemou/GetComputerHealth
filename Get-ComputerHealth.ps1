@@ -271,7 +271,7 @@ param(
   [switch]$ListAllBuiltInTests
 )
 
-$VERSION="9.0.0"
+$VERSION="9.1.0"
 
 if ($null -ne $Hide) {
   $Hide = ([string]$Hide).ToUpperInvariant()
