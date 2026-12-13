@@ -2,6 +2,7 @@ Describe 'Standalone GetComputerHealth path check' {
     BeforeAll {
         $scriptPath = Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'TestAndFix-PathSecurity.ps1'
         $ast = [Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$null)
+        $script:pathSecurityAst = $ast
         foreach ($statement in $ast.EndBlock.Statements) {
             if ($statement -is [Management.Automation.Language.FunctionDefinitionAst]) {
                 . ([scriptblock]::Create($statement.Extent.Text))
@@ -101,7 +102,7 @@ Describe 'Standalone GetComputerHealth path check' {
             [IO.File]::WriteAllText("$testRoot\nested\child.txt", 'data')
             Mock Assert-ProtectedFilePath {}
             Mock Test-PrivilegedProcess { $true }
-            Mock Show-GchAclPlan {}
+            Mock Test-CanPromptForPath { $true }
             Mock Read-Host { '' }
             # Stop before every possible write, even if an unexpected path is taken.
             Mock Save-GchAclBackup { throw 'backup boundary' }
@@ -117,16 +118,48 @@ Describe 'Standalone GetComputerHealth path check' {
         }
 
         It 'previews without a prompt or backup even with AutoFix' {
-            Invoke-PathSecurityPlan -Paths $testRoot -Recurse -AutoFix -WhatIfOnly
-            Should -Invoke Show-GchAclPlan -Times 1 -Exactly -ParameterFilter { $Changes.Count -eq 3 }
+            $preview = Invoke-PathSecurityPlan -Paths $testRoot -Recurse -AutoFix -WhatIfOnly 6>&1 | Out-String -Width 500
+            $preview | Should -Match 'Changes needed on 3'
+            $preview | Should -Match 'Proposed owner and DACL'
+            $preview | Should -Not -Match 'Why change these permissions'
             Should -Invoke Read-Host -Times 0
             Should -Invoke Save-GchAclBackup -Times 0
         }
 
-        It 'cancels the whole tree on an empty answer' {
-            Invoke-PathSecurityPlan -Paths $testRoot -Recurse
+        It 'explains the risk and the documented ACL before asking, then cancels on an empty answer' {
+            Mock Read-Host { Write-Host 'PROMPT'; '' }
+            $output = (Invoke-PathSecurityPlan -Paths $testRoot -Recurse 6>&1) -join "`n"
+            $output | Should -Match '(?s)local administrators.*replace a file or directory.*SYSTEM or a Domain Admin'
+            $help = $ast.GetHelpContent().Description
+            $start = $help.IndexOf('What permissions does a repair set?')
+            $rules = $help.Substring($start, $help.IndexOf('When does the tool ask for approval?') - $start).Trim()
+            $output | Should -Match ('(?s)Why change these permissions.*' + [regex]::Escape($rules) + '.*PROMPT')
             Should -Invoke Read-Host -Times 1 -Exactly
             Should -Invoke Save-GchAclBackup -Times 0
+        }
+
+        It 'explains a recursive admin-only upgrade without claiming a write risk' {
+            Mock Get-GchAclState { 'Admin-only' }
+            $output = Invoke-PathSecurityPlan -Paths $testRoot -Recurse 6>&1 | Out-String
+            $output | Should -Match 'Access is already limited'
+            $output | Should -Not -Match 'privileged task'
+            $output | Should -Match 'Deny Read and Execute'
+            Should -Invoke Read-Host -Times 1 -Exactly
+        }
+
+        It 'keeps the short plan in a non-interactive host' {
+            Mock Test-CanPromptForPath { $false }
+            $output = Invoke-PathSecurityPlan -Paths $testRoot 6>&1 | Out-String
+            $output | Should -Match 'Proposed owner and DACL'
+            $output | Should -Not -Match 'Why change these permissions'
+        }
+
+        It 'does not prompt or explain repairs for an already secure path' {
+            Mock Get-GchAclState { 'Ready' }
+            $output = Invoke-PathSecurityPlan -Paths $testRoot 6>&1 | Out-String -Width 500
+            $output | Should -Match 'No changes needed'
+            $output | Should -Not -Match 'Why change these permissions'
+            Should -Invoke Read-Host -Times 0
         }
 
         It 'repairs an insecure tree with AutoFix and leaves its sibling alone' {
@@ -146,7 +179,8 @@ Describe 'Standalone GetComputerHealth path check' {
                 $snapshot
             }
             $original = [GchPathAcl]::Scan(@($testRoot), $true)
-            Invoke-PathSecurityPlan -Paths $testRoot -AutoFix -Recurse
+            $output = Invoke-PathSecurityPlan -Paths $testRoot -AutoFix -Recurse 6>&1 | Out-String
+            $output | Should -Not -Match 'Why change these permissions'
             Should -Invoke Read-Host -Times 0
             Should -Invoke Assert-ProtectedFilePath -Times 2 -Exactly -ParameterFilter { $Path -eq $TestDrive }
             Should -Invoke Assert-ProtectedFilePath -Times 1 -Exactly -ParameterFilter { $Path -eq $testRoot }
