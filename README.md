@@ -1,7 +1,7 @@
 # Introduction
 
 > [!WARNING]
-> **Version 9.0.0 changes permissions throughout `C:\IT`.** Use this location only for a dedicated administrator tree. An elevated install or update in or below `C:\IT` sets the owner to BUILTIN\Administrators and grants full control only to that group and SYSTEM. This includes **all sibling folders and files**, even those unrelated to GetComputerHealth. Other accounts, including service accounts, lose access. Use another location if you need to preserve their permissions.
+> **Installation changes permissions throughout `C:\IT`.** Use this location only for a dedicated administrator tree. An elevated install or update in or below `C:\IT` sets the owner to BUILTIN\Administrators and grants full control only to that group and SYSTEM. This includes **all sibling folders and files**, even those unrelated to GetComputerHealth. Interactive administrators can browse without elevation. Other accounts, including service accounts, lose access. Use another location if you need to preserve their permissions.
 
 **Get-ComputerHealth** is a **production-ready, lightweight, secure, and extensible** PowerShell toolkit that **installs in a flash**. It scans your server, workstation, or fleet of domain servers for **more than a hundred health indicators**.
 
@@ -46,32 +46,33 @@ Examples include AD/GPO consistency, DNS/DHCP configuration hygiene, local harde
 
 # Security
 
-## Check the path to the maintenance script
+## Check or repair administration paths
 
-After upgrading the path validators, run a trusted copy from the installed `bin` directory in an elevated Windows PowerShell session.
+Run a trusted copy of `TestAndFix-PathSecurity.ps1` in Windows PowerShell. Changes require elevation. Use `-WhatIf` to see the current and proposed ACLs before writing anything.
 
 ```powershell
-& 'C:\IT\Get-ComputerHealth\bin\Test-GchPath.ps1'
+$tool = 'C:\IT\Get-ComputerHealth\bin\TestAndFix-PathSecurity.ps1'
+& $tool
+& $tool -Path C:\IT -Recurse -WhatIf
+& $tool -Path C:\IT -Recurse
+& $tool -AutoFix -Recurse -Path C:\IT
 ```
 
-The command takes no parameters. It checks every component from the drive root through the script file. Under `X:\IT` it manages that directory and the remaining components on this path. Elsewhere it manages `bin`, this file and an immediate installation parent named `Get-ComputerHealth` or `GetComputerHealth`. The drive root and shared ancestors must already pass the protection checks. No existing siblings or other branches are updated or certified.
+- With no parameters the script checks its own path from the drive root. It manages the components under and including `X:\IT`, or the installed `bin`, its immediate parent if named `Get-ComputerHealth` or `GetComputerHealth`, and the script file. It leaves existing siblings alone.
+- `-Path` selects one existing local file or directory. Its ancestors must already pass the protection checks. `-Recurse` includes the entire directory tree. Use it only on a dedicated administrator tree.
+- The tool shows a plan and asks for approval for repairs. Exact administrator-only ACLs from 9.0.0 on the default script path upgrade automatically. Recursive changes require confirmation unless you specify `-AutoFix`.
+- `-AutoFix` skips questions. `-WhatIf` always prevents writes. Reparse points, hard-linked files, inaccessible objects and unexpected changes during review stop the operation.
 
-- With the expected conditional ACLs already in place, the command confirms success and stops.
-- With only the exact protected administrator-only ACLs from 9.0.0 left to upgrade, it **enables read-only browsing automatically**. An interactive local administrator with a filtered token can list folders and read files. Elevated administrators and SYSTEM retain Full Control. Ordinary interactive users are denied access.
-- If any managed component needs another repair, the command displays the entire plan and waits for `y` or `yes`. Press Enter to leave everything untouched. Review the grants that will be removed, especially those used by services.
+The policy grants Full Control to BUILTIN\\Administrators and SYSTEM. An interactive local administrator with a filtered token can list folders and read files. Ordinary interactive users are denied access. Removing just the conditional Deny could expose files to ordinary users. Replace older validators that reject conditional ACEs before using these permissions in shared locations.
 
-Before writing, the tool backs up the affected owners and DACLs to `%ProgramFiles%\GetComputerHealth-AclBackups\Path-<guid>.tsv`. It verifies each change and rechecks the full path. A failure can leave partial changes. Keep the backup for recovery.
+## Upgrading from 8.x or 9.0.0
 
-New children normally inherit the rules. Existing protected files from 9.0.0 keep their own permissions. The conditional Deny must stay ahead of the Interactive read grants. Removing just that Deny could expose files to ordinary users. Older validators can reject these ACLs, so update them first. If untrusted users could previously write to this path, verify the script contents independently before running it elevated.
+The first elevated installation or update under `C:\IT` applies this policy recursively, including on machines that have the old `IT-v9.complete` marker. The launcher can start the migration before it reads the automatic update setting. Use `-NoUpdate` to skip this step for a run. Other installation locations keep their permissions.
 
-## Upgrading to 9.0.0
-
-The first elevated update under `C:\IT` secures the tree before the normal path checks. This includes updates initiated remotely. The launcher can start the migration before it reads the automatic update setting. Use `-NoUpdate` to skip this step for a run. Other installation locations keep their existing permissions and path requirements.
-
-- Before changing permissions, the migration inventories the tree and saves the previous owners and DACLs as tab-separated paths and SDDL in `%ProgramFiles%\GetComputerHealth-AclBackups\IT-<guid>.tsv`. Keep that file for recovery. It contains permission data only.
-- Junctions, symbolic links, hard links and inaccessible objects can stop the upgrade. Resolve the cause and retry. A failed write can leave some ACLs changed. The updater writes `IT-v9.complete` in the backup directory only after verification. Later runs normally skip the recursive pass.
+- Both the migration and the standalone tool back up the original owners and DACLs of affected objects to `%ProgramFiles%\GetComputerHealth-AclBackups\Path-<guid>.tsv`. Keep the backups for recovery. They contain permissions only. A failed operation may leave partial changes.
+- The migration writes `IT-conditional-v1.complete` after verification. Later runs normally skip the recursive pass. New children inherit the directory rules. The automatic updater skips an older online release when a newer build is installed manually.
 - Review existing scripts and configuration if ordinary users previously had write access. Changing permissions cannot establish the integrity of pre-existing contents. If an older launcher already refuses to start, use a trusted copy of the new updater from a protected location, or have an administrator repair the installation first.
-- When resuming an elevated update staged by 8.18.0 outside the protected cache, the updater downloads the same tag again from `ndemou/GetComputerHealth` or verifies the supplied manual ZIP against its original hash. For a different release source, use a trusted manual ZIP.
+- When resuming an elevated update staged by 8.18.0 outside the protected cache, the updater downloads the same tag again from `ndemou/GetComputerHealth` or verifies the supplied manual ZIP against its original hash. For a different release source, use a trusted manual ZIP. The old updater moves its last transcript into the log directory after migration. The next normal elevated updater run under `C:\IT` rechecks that directory once and fixes any remaining ACLs.
 - Disk format 9 prevents a normal downgrade to 8.x.
 
 By default, `Invoke-GetComputerHealth.ps1` checks for updates before running health tests. The updater downloads and installs the selected GitHub release when it is not already installed. You can select another GitHub repository that publishes compatible release packages by setting `RepoUrl` in `config\gch.psd1`.

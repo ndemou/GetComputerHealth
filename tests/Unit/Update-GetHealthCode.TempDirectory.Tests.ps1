@@ -1,4 +1,4 @@
-﻿Describe 'Update-GetHealthCode temporary directory selection' {
+Describe 'Update-GetHealthCode temporary directory selection' {
   BeforeAll {
     # These extracted functions run against Pester's unprivileged TestDrive.
     $script:healthVerifiedPaths = $null
@@ -25,6 +25,7 @@
       'New-UpdateStagingDirectory',
       'Repair-GchITDirectory',
       'Expand-LegacyUpdateStage',
+      'Repair-LegacyTranscriptPermissions',
       'Assert-HealthScriptPath',
       'Get-GchDefaultConfigText',
       'Ensure-GchConfigFile',
@@ -78,6 +79,23 @@
       { Repair-GchITDirectory -InstallRoot 'C:\IT' } | Should -Throw '*Administrator rights*'
       { Repair-GchITDirectory -InstallRoot 'C:\it\GCH' } | Should -Throw '*Administrator rights*'
       { Repair-GchITDirectory -InstallRoot 'C:\IT\..\Windows' } | Should -Throw '*ambiguous*'
+    }
+
+    It 'defers the old parent transcript until a normal run and clears the marker only on success' {
+      $pending = Join-Path $TestDrive '.legacy-transcript-acl-pending'
+      function Assert-ProtectedFilePath { param($Path) }
+      function Invoke-PathSecurityPlan { param($Paths, [switch]$Recurse, [switch]$AutoFix) }
+      Mock Invoke-PathSecurityPlan { throw 'inaccessible log' }
+      Repair-LegacyTranscriptPermissions $TestDrive -Defer
+      [IO.File]::Exists($pending) | Should -BeTrue
+      Should -Invoke Invoke-PathSecurityPlan -Times 0
+      { Repair-LegacyTranscriptPermissions $TestDrive } | Should -Throw '*inaccessible log*'
+      [IO.File]::Exists($pending) | Should -BeTrue
+      Mock Invoke-PathSecurityPlan {}
+      Repair-LegacyTranscriptPermissions $TestDrive
+      [IO.File]::Exists($pending) | Should -BeFalse
+      Repair-LegacyTranscriptPermissions $TestDrive
+      Should -Invoke Invoke-PathSecurityPlan -Times 2 -Exactly -ParameterFilter { $Paths -eq $TestDrive -and $AutoFix -and $Recurse }
     }
 
     It 'selects the ACL migration directly from disk format 7 and declares rollback folders for 8.x' {

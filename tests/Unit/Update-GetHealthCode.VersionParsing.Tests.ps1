@@ -10,6 +10,7 @@ Describe 'Update-GetHealthCode version parsing' {
     foreach ($functionName in @(
         'Get-GetComputerHealthVersionFromMarker',
         'ConvertTo-GetComputerHealthVersionToken',
+        'Test-OlderAutomaticRelease',
         'Prepare-ManualUpdateZip'
       )) {
       $funcAst = $ast.Find({
@@ -24,6 +25,15 @@ Describe 'Update-GetHealthCode version parsing' {
 
       . ([scriptblock]::Create($funcAst.Extent.Text))
     }
+  }
+
+  It 'keeps a newer manual build until the online release catches up' {
+    $installed = 'manual-zip|v9.0.1|ABC123'
+    Test-OlderAutomaticRelease $installed 'v9.0.0' | Should -BeTrue
+    Test-OlderAutomaticRelease $installed 'v9.0.1' | Should -BeFalse
+    Test-OlderAutomaticRelease $installed 'v9.1.0' | Should -BeFalse
+    Test-OlderAutomaticRelease 'manual-zip|v9.10.0|ABC123' 'v9.9.9' | Should -BeTrue
+    Test-OlderAutomaticRelease $null 'v9.0.0' | Should -BeFalse
   }
 
   It 'extracts a normalized version token from a plain X.Y.Z marker fragment' {

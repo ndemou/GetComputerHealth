@@ -1,6 +1,6 @@
 Describe 'Standalone GetComputerHealth path check' {
     BeforeAll {
-        $scriptPath = Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'Test-GchPath.ps1'
+        $scriptPath = Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'TestAndFix-PathSecurity.ps1'
         $ast = [Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$null)
         foreach ($statement in $ast.EndBlock.Statements) {
             if ($statement -is [Management.Automation.Language.FunctionDefinitionAst]) {
@@ -13,13 +13,13 @@ Describe 'Standalone GetComputerHealth path check' {
     }
 
     It 'includes IT and every component below it, even above a nested install root' {
-        $path = 'D:\IT\Tools\GCH\bin\Test-GchPath.ps1'
+        $path = 'D:\IT\Tools\GCH\bin\TestAndFix-PathSecurity.ps1'
         $scope = @(Get-GchPathScope $path)
         $scope | Should -Be @('D:\IT','D:\IT\Tools','D:\IT\Tools\GCH','D:\IT\Tools\GCH\bin',$path)
     }
 
     It 'keeps drive roots and shared ancestors out of the repair plan' {
-        $path = 'C:\Program Files\Get-ComputerHealth\bin\Test-GchPath.ps1'
+        $path = 'C:\Program Files\Get-ComputerHealth\bin\TestAndFix-PathSecurity.ps1'
         $scope = @(Get-GchPathScope $path)
         $scope[0] | Should -Be 'C:\Program Files\Get-ComputerHealth'
         @(Get-GchPathScope 'D:\IT-old\bin\check.ps1')[0] | Should -Be 'D:\IT-old\bin'
@@ -81,9 +81,58 @@ Describe 'Standalone GetComputerHealth path check' {
         Mock Assert-ProtectedFilePath { throw 'untrusted shared ancestor' }
         Mock Read-Host { throw 'unexpected prompt' }
         Mock Save-GchAclBackup { throw 'unexpected backup' }
-        { Invoke-GchPathCheck 'D:\Shared\Get-ComputerHealth\bin\check.ps1' } | Should -Throw '*untrusted shared ancestor*'
+        { Invoke-PathSecurityPlan -Paths (Get-GchPathScope 'D:\Shared\Get-ComputerHealth\bin\check.ps1') } | Should -Throw '*untrusted shared ancestor*'
         Should -Invoke Assert-ProtectedFilePath -Times 1 -Exactly -ParameterFilter { $Path -eq 'D:\Shared' -and $Directory }
         Should -Invoke Read-Host -Times 0
         Should -Invoke Save-GchAclBackup -Times 0
+    }
+
+    It 'only selects the explicit target and rejects roots and relative paths' {
+        @(Get-GchPathScope 'C:\IT\Nested\' -Explicit) | Should -Be @('C:\IT\Nested')
+        foreach ($bad in 'C:\','C:\Windows','D:\Users','..\bin','C:\IT\..\bin') {
+            { Get-GchPathScope $bad -Explicit } | Should -Throw
+        }
+    }
+
+    Context 'recursive selection on a temporary tree' {
+        BeforeEach {
+            $testRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+            $null = [IO.Directory]::CreateDirectory("$testRoot\nested")
+            [IO.File]::WriteAllText("$testRoot\nested\child.txt", 'data')
+            Mock Assert-ProtectedFilePath {}
+            Mock Test-PrivilegedProcess { $true }
+            Mock Show-GchAclPlan {}
+            Mock Read-Host { '' }
+            # Stop before every possible write, even if an unexpected path is taken.
+            Mock Save-GchAclBackup { throw 'backup boundary' }
+        }
+
+        It 'includes nested files only when requested and detects a stale plan' {
+            $one = [GchPathAcl]::Scan(@($testRoot), $false)
+            $one.Count | Should -Be 1
+            $all = [GchPathAcl]::Scan(@($testRoot), $true)
+            $all.Count | Should -Be 3
+            [IO.File]::WriteAllText("$testRoot\late.txt", 'later')
+            { [GchPathAcl]::Check(@($testRoot), $true, $all, $false) } | Should -Throw '*Unexpected new object*'
+        }
+
+        It 'previews without a prompt or backup even with AutoFix' {
+            Invoke-PathSecurityPlan -Paths $testRoot -Recurse -AutoFix -WhatIfOnly
+            Should -Invoke Show-GchAclPlan -Times 1 -Exactly -ParameterFilter { $Changes.Count -eq 3 }
+            Should -Invoke Read-Host -Times 0
+            Should -Invoke Save-GchAclBackup -Times 0
+        }
+
+        It 'cancels the whole tree on an empty answer' {
+            Invoke-PathSecurityPlan -Paths $testRoot -Recurse
+            Should -Invoke Read-Host -Times 1 -Exactly
+            Should -Invoke Save-GchAclBackup -Times 0
+        }
+
+        It 'reaches backup without prompting only when AutoFix is used' {
+            { Invoke-PathSecurityPlan -Paths $testRoot -AutoFix -Recurse } | Should -Throw '*backup boundary*'
+            Should -Invoke Read-Host -Times 0
+            Should -Invoke Save-GchAclBackup -Times 1 -Exactly -ParameterFilter { $Changes.Count -eq 3 }
+        }
     }
 }
