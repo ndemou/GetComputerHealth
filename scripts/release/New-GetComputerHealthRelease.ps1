@@ -176,10 +176,14 @@ function New-ReleaseZip {
 
   New-Item -ItemType Directory -Path $packageRoot -Force | Out-Null
 
-  Get-ChildItem -LiteralPath $RepoRoot -Force | Where-Object {
-    $_.Name -notin @('.git','temp')
-  } | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination $packageRoot -Recurse -Force
+  # Include only tracked paths. Read their working copies for the pending version bump.
+  $files = @(git -c core.quotepath=false ls-files)
+  Assert-NativeCommandSucceeded -Operation 'Listing release files' -ExitCode $LASTEXITCODE
+  foreach ($file in $files) {
+    $source = Join-Path $RepoRoot $file
+    $destination = Join-Path $packageRoot $file
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+    [IO.File]::Copy($source, $destination)
   }
 
   Compress-Archive -LiteralPath $packageRoot -DestinationPath $zipPath -CompressionLevel NoCompression -Force
