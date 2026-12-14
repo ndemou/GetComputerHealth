@@ -432,8 +432,8 @@ function Assert-HealthScriptPath {
 function New-ProtectedDirectory {
     <#
     .SYNOPSIS
-    Creates missing directories with administrator and SYSTEM access.
-    Preserves filtered administrator browsing under a matching parent.
+    Creates protected directories with full access for SYSTEM and Administrators.
+    Interactive local administrators can browse and read without elevation.
     Checks existing directories without changing their permissions.
     #>
     [CmdletBinding()]
@@ -459,14 +459,10 @@ function New-ProtectedDirectory {
         }
 
         # Set the protected DACL at creation, before writing anything inside.
-        $acl = [Security.AccessControl.DirectorySecurity]::new()
-        $parentAcl = Get-Acl -LiteralPath $directory.Parent.FullName
-        $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($parentAcl.GetSecurityDescriptorBinaryForm(), 0)
-        if (Test-AdminReadAcl $descriptor -Directory) {
-            $acl.SetSecurityDescriptorSddlForm((Get-AdminReadDescriptor -Directory).GetSddlForm('Owner,Access'))
-        } else {
-            $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
-        }
+        $descriptor = Get-AdminReadDescriptor -Directory
+        $bytes = [byte[]]::new($descriptor.BinaryLength)
+        $descriptor.GetBinaryForm($bytes, 0)
+
         # DirectoryInfo.Create silently accepts a concurrent creator. Create
         # only this leaf, with its ACL, and fail even on ERROR_ALREADY_EXISTS.
         if (-not ('ProtectedDirectoryNative' -as [type])) {
@@ -500,7 +496,7 @@ public static class ProtectedDirectoryNative {
 }
 '@
         }
-        [ProtectedDirectoryNative]::Create($directory.FullName, $acl.GetSecurityDescriptorBinaryForm())
+        [ProtectedDirectoryNative]::Create($directory.FullName, $bytes)
         if ($null -ne $VerifiedPaths) { [void]$VerifiedPaths.Remove("D|$($directory.FullName)") }
     }
 
