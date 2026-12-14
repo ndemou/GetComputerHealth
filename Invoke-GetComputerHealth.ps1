@@ -791,7 +791,7 @@ function Repair-GchITDirectory {
     .SYNOPSIS
     Migrates the dedicated C:\IT administration tree to Administrators and SYSTEM.
     .DESCRIPTION
-    Runs once per computer before a privileged GCH install or update. Saves
+    Runs once per policy version before a privileged GCH install or update. Saves
     owner and DACL data outside the tree before the first change. A failed
     attempt leaves the backup and no completion record, so it can be retried.
     .PARAMETER InstallRoot
@@ -814,8 +814,8 @@ function Repair-GchITDirectory {
 
     $store = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GetComputerHealth-AclBackups'
     New-ProtectedDirectory $store
-    # A v9.0.0 marker only certifies the old strict ACL. Revisit that tree once.
-    $done = Join-Path $store 'IT-conditional-v1.complete'
+    # Older builds could create admin-only subdirectories after the v1 scan.
+    $done = Join-Path $store 'IT-conditional-v2.complete'
     if (Test-Path -LiteralPath $done) {
         Assert-ProtectedFilePath $done
         if (Test-ProtectedFilePath $tree -Directory) {

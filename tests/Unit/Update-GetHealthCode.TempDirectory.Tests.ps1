@@ -81,6 +81,35 @@ Describe 'Update-GetHealthCode temporary directory selection' {
       { Repair-GchITDirectory -InstallRoot 'C:\IT\..\Windows' } | Should -Throw '*ambiguous*'
     }
 
+    It 'rechecks a v1 tree recursively and records v2 only after a successful repair' {
+      # Redirect both fixed locations before allowing any marker writes.
+      $testTree = Join-Path $TestDrive 'IT'
+      $backupDir = Join-Path $TestDrive 'GetComputerHealth-AclBackups'
+      $null = [IO.Directory]::CreateDirectory($testTree)
+      $null = [IO.Directory]::CreateDirectory($backupDir)
+      $v2 = Join-Path $backupDir 'IT-conditional-v2.complete'
+      [IO.File]::WriteAllText((Join-Path $backupDir 'IT-conditional-v1.complete'), '')
+      $body = ${function:Repair-GchITDirectory}.ToString().Replace("'C:\IT'", '$testTree')
+      $repair = [scriptblock]::Create($body.Replace("[Environment]::GetFolderPath('ProgramFiles')", '$TestDrive'))
+
+      function Test-PrivilegedProcess { $true }
+      function Assert-ProtectedFilePath { param($Path, [switch]$Directory, [switch]$ForChildDirectory) }
+      function New-ProtectedDirectory { param($Path) if ($Path -ne $backupDir) { throw "Unexpected directory $Path" } }
+      function Test-ProtectedFilePath { param($Path, [switch]$Directory) $true }
+      function Test-AdminReadAcl { param($Descriptor, [switch]$Directory) $true }
+      function Invoke-PathSecurityPlan { param($Paths, [switch]$Recurse, [switch]$AutoFix) }
+
+      Mock Invoke-PathSecurityPlan { throw 'verification failed' }
+      { & $repair -InstallRoot $testTree } | Should -Throw '*verification failed*'
+      [IO.File]::Exists($v2) | Should -BeFalse
+
+      Mock Invoke-PathSecurityPlan {}
+      & $repair -InstallRoot $testTree
+      [IO.File]::Exists($v2) | Should -BeTrue
+      & $repair -InstallRoot $testTree
+      Should -Invoke Invoke-PathSecurityPlan -Times 2 -Exactly -ParameterFilter { $Paths -eq $testTree -and $AutoFix -and $Recurse }
+    }
+
     It 'defers the old parent transcript until a normal run and clears the marker only on success' {
       $pending = Join-Path $TestDrive '.legacy-transcript-acl-pending'
       function Assert-ProtectedFilePath { param($Path) }

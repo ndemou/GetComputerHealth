@@ -65,12 +65,15 @@ $tool = 'C:\IT\Get-ComputerHealth\bin\TestAndFix-PathSecurity.ps1'
 
 The policy grants Full Control to BUILTIN\\Administrators and SYSTEM. An interactive local administrator with a filtered token can list folders and read files. Ordinary interactive users are denied access. Removing just the conditional Deny could expose files to ordinary users. Replace older validators that reject conditional ACEs before using these permissions in shared locations.
 
-## Upgrading from 8.x or 9.0.0
+## Upgrading the ACL policy under `C:\IT`
 
-The first elevated installation or update under `C:\IT` applies this policy recursively, including on machines that have the old `IT-v9.complete` marker. The launcher can start the migration before it reads the automatic update setting. Use `-NoUpdate` to skip this step for a run. Other installation locations keep their permissions.
+The first elevated installation or update with the new policy rechecks all of `C:\IT`, even on machines with `IT-v9.complete` or `IT-conditional-v1.complete`. Older builds could create administrator-only folders after the previous scan. The repair replaces nonmatching ACLs, including custom grants. Other installation locations keep their permissions.
+
+The launcher can start the migration before it reads the automatic update setting. Use `-NoUpdate` to skip this step for a run.
 
 - Both the migration and the standalone tool back up the original owners and DACLs of affected objects to `%ProgramFiles%\GetComputerHealth-AclBackups\Path-<guid>.tsv`. Keep the backups for recovery. They contain permissions only. A failed operation may leave partial changes.
-- The migration writes `IT-conditional-v1.complete` after verification. Later runs normally skip the recursive pass. New children inherit the directory rules. The automatic updater skips an older online release when a newer build is installed manually.
+- The migration writes `IT-conditional-v2.complete` in the backup directory only after successful verification. A failed repair retries on the next eligible run. Later runs skip the recursive pass while the marker is valid and the root ACL matches. The backup directory itself is outside the repair scope.
+- The automatic updater skips an older online release when a newer build is installed manually.
 - Review existing scripts and configuration if ordinary users previously had write access. Changing permissions cannot establish the integrity of pre-existing contents. If an older launcher already refuses to start, use a trusted copy of the new updater from a protected location, or have an administrator repair the installation first.
 - When resuming an elevated update staged by 8.18.0 outside the protected cache, the updater downloads the same tag again from `ndemou/GetComputerHealth` or verifies the supplied manual ZIP against its original hash. For a different release source, use a trusted manual ZIP. The old updater moves its last transcript into the log directory after migration. The next normal elevated updater run under `C:\IT` rechecks that directory once and fixes any remaining ACLs.
 - Disk format 9 prevents a normal downgrade to 8.x.
