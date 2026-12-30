@@ -2183,6 +2183,8 @@ $script:HealthTestWorker = @{
         SkipSlowTests = [bool]$SkipSlowTests
         IpsOfAllDcs = @($validIpsOfAllDcs)
       }
+    } else {
+      $null
     }
   }
 }
