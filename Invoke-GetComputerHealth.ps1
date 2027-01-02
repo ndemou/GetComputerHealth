@@ -1467,7 +1467,7 @@ else {
 if ('ALL_DOMAIN_SERVERS' -in $targets) {
   write-verbose "Adding domain servers"
   $domainServers = (Get-DomainServers | ForEach-Object { $_ -replace '[.].*' -replace '\s' } | Where-Object { $_ -notin $ExcludeServers })
-  $targets = ($targets | Where-Object { $_ -ne 'ALL_DOMAIN_SERVERS' }) + $domainServers
+  $targets = @($targets | Where-Object { $_ -ne 'ALL_DOMAIN_SERVERS' }) + @($domainServers)
 }
 $targets = @($targets | Sort-Object)
 
