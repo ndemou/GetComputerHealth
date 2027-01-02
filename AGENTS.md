@@ -17,6 +17,18 @@ Code outside the installer/updater and approved state-changing health tests must
 
 State-changing built-in health tests are allowed only when they are considered highly safe for conventional systems, provide important diagnostic value, live under `health-tests\HealthTests-that-do-change-state`, and are guarded by the non-default `-IReallyWantToRunTestsThatChangeState` switch. Keep ordinary health tests read-only.
 
+### PowerShell collection handling
+
+- Remember that pipeline output can be $null, a scalar, or an array
+  depending on the number of results.
+- When subsequent code depends on array semantics, capture pipeline
+  output with @(...). Pay particular attention to collection concatenation
+  with + or +=, indexing, counting, and serialization.
+- When testing collection-dependent behavior, consider zero, one,
+  and multiple results, including after filtering.
+- Do not wrap pipeline output mechanically when scalar behavior is
+  intended or when the distinction does not matter.
+
 ## Testing
 
 Run tests from the repository root in Windows PowerShell (v5).
