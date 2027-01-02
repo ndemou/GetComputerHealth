@@ -25,9 +25,9 @@ Describe 'Invoke-GetComputerHealth domain server targets' {
     $offset = $start.Extent.StartOffset
     $selectTargets = [scriptblock]::Create($ast.Extent.Text.Substring($offset, $end.Extent.EndOffset - $offset))
 
-    function Get-DomainServers {
-      'DC02.example.test', 'DC01.example.test', 'TERMINAL-SRV.example.test', 'EXCLUDED.example.test'
-    }
+    . (Join-Path $PSScriptRoot '..\..\lib-write-log-objects.ps1')
+    $discovery = $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Get-DomainServers' }
+    . ([scriptblock]::Create($discovery.Extent.Text))
   }
 
   It 'expands <inputComputers> into separate sorted targets' -ForEach @(
@@ -35,13 +35,58 @@ Describe 'Invoke-GetComputerHealth domain server targets' {
     @{ inputComputers = 'ALL_DOMAIN_SERVERS'; expected = @('DC01', 'DC02', 'TERMINAL-SRV') }
     @{ inputComputers = 'ALL_DOMAIN_SERVERS,WX1,APP01'; expected = @('APP01', 'DC01', 'DC02', 'TERMINAL-SRV', 'WX1') }
   ) {
+    Mock Get-DomainServers { 'DC02.example.test', 'DC01.example.test', 'TERMINAL-SRV.example.test', 'EXCLUDED.example.test' }
     $Computers = @($inputComputers)
     $ExcludeServers = @('EXCLUDED')
     . $selectTargets
 
+    $all_messages.Count | Should -Be 0
     $targets.Count | Should -Be $expected.Count
     for ($i = 0; $i -lt $expected.Count; $i++) {
       $targets[$i] | Should -BeExactly $expected[$i]
     }
+  }
+
+  It 'reports a discovery error and keeps the explicit target' {
+    Mock Get-DomainServers { throw 'LDAP search failed' }
+    $Computers = 'ALL_DOMAIN_SERVERS,WX1'
+    . $selectTargets
+
+    $targets | Should -Be 'WX1'
+    $all_messages.Count | Should -Be 1
+    $all_messages[0].Level | Should -Be 'failure'
+    $all_messages[0].Emitter | Should -Be 'DomainDiscovery'
+    $all_messages[0].Comment | Should -Match 'LDAP search failed'
+  }
+
+  It 'leaves a reportable failure even when the query returns no servers and no targets remain' {
+    Mock Get-DomainServers {}
+    $Computers = 'ALL_DOMAIN_SERVERS'
+    . $selectTargets
+
+    $targets.Count | Should -Be 0
+    $all_messages.Count | Should -Be 1
+    $all_messages[0].Level | Should -Be 'failure'
+    $all_messages[0].Comment | Should -Match 'no servers'
+  }
+
+  It 'treats deliberate exclusion of every server as information' {
+    Mock Get-DomainServers { 'DC01.example.test' }
+    $Computers = 'ALL_DOMAIN_SERVERS'
+    $ExcludeServers = @('DC01')
+    . $selectTargets
+
+    $targets.Count | Should -Be 0
+    $all_messages.Count | Should -Be 1
+    $all_messages[0].Level | Should -Be 'info'
+  }
+
+  It 'propagates DNS errors to the wrapper' {
+    Mock Resolve-DnsName { throw 'Simulated DNS failure' }
+    { Get-DomainServers -Domain 'example.test' } | Should -Throw '*Simulated DNS failure*'
+  }
+
+  It 'rejects a missing domain before calling DNS' {
+    { Get-DomainServers -Domain '' } | Should -Throw '*No domain detected*'
   }
 }

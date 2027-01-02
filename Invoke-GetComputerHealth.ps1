@@ -32,6 +32,8 @@ Dependencies & execution context:
 Optional list of target hostnames. If omitted, defaults to the local computer.
 Accepts whitespace/comma-separated input (e.g. `"srv1,srv2"` or `"srv1 srv2"`).
 Special token `ALL_DOMAIN_SERVERS` expands to all AD computer objects with `operatingSystem=*Server*` (optionally excluding some via `-ExcludeServers`).
+If discovery fails or returns no servers, the report includes a failure and explicit targets are still checked.
+Excluding every discovered server produces an informational finding.
 
 .PARAMETER IpsOfAllDcs
 Array of IPv4 addresses for all domain controllers. Passed through to `Get-ComputerHealth.ps1` as `-IpsOfAllDcs`.
@@ -1168,8 +1170,7 @@ function Get-DomainServers {
       $Server = $srv[0].NameTarget.TrimEnd('.')
     }
     catch {
-      Write-Warning "Failed to resolve SRV records for $Domain. You can pass -Server dc.example.com. $_"
-      return
+      throw "Failed to resolve SRV records for $Domain. $($_.Exception.Message)"
     }
   }
 
@@ -1186,8 +1187,7 @@ function Get-DomainServers {
     if (-not $nc) { throw "defaultNamingContext not found." }
   }
   catch {
-    Write-Warning "Could not bind to RootDSE on $Server ($rootDsePath): $($_.Exception.Message)"
-    return
+    throw "Could not bind to RootDSE on $Server ($rootDsePath): $($_.Exception.Message)"
   }
 
   # 3) Build a searcher
@@ -1218,9 +1218,7 @@ function Get-DomainServers {
     }
   }
   catch {
-    Write-Warning ("Get-DomainServers failed against {0}: {1}" -f $Server, $_.Exception.Message)
-    Write-Warning "Tips: verify DNS for $Domain, connectivity to $Server, time sync, and firewall for 389/636 (LDAP/LDAPS) and 3268/3269 (GC)."
-    return
+    throw "LDAP search failed against ${Server}: $($_.Exception.Message)"
   }
 
   $results
@@ -1464,10 +1462,22 @@ if (-not $Computers) {
 else {
   $targets = $Computers | ForEach-Object { $_ -split '[,\s]+' } | ForEach-Object { $_ -replace '\s' } | Where-Object { $_ }
 }
+$all_messages = @()
+$domainServers = @()
 if ('ALL_DOMAIN_SERVERS' -in $targets) {
   write-verbose "Adding domain servers"
-  $domainServers = (Get-DomainServers | ForEach-Object { $_ -replace '[.].*' -replace '\s' } | Where-Object { $_ -notin $ExcludeServers })
-  $targets = @($targets | Where-Object { $_ -ne 'ALL_DOMAIN_SERVERS' }) + @($domainServers)
+  try {
+    $discovered = @(Get-DomainServers -ErrorAction Stop)
+    if ($discovered.Count -eq 0) { throw 'The domain query returned no servers.' }
+    $domainServers = @($discovered | ForEach-Object { $_ -replace '[.].*' -replace '\s' } | Where-Object { $_ -notin $ExcludeServers })
+    if ($domainServers.Count -eq 0) {
+      $all_messages += Log-Info 'All discovered domain servers were excluded by -ExcludeServers.' -Emitter DomainDiscovery
+    }
+  }
+  catch {
+    $all_messages += Log-Failure 'Domain discovery failed. Domain server coverage is incomplete.' -Comment $_.Exception.Message -Emitter DomainDiscovery
+  }
+  $targets = @($targets | Where-Object { $_ -ne 'ALL_DOMAIN_SERVERS' }) + $domainServers
 }
 $targets = @($targets | Sort-Object)
 
@@ -1868,7 +1878,6 @@ $computerCheckBlock = {
   }
 }
 
-$all_messages = @()
 $computerWorker = @{}
 $computerTimeout = [timespan]::FromMinutes(60)
 $childHealthParams = Get-ChildHealthInvocationParameters -Hide $Hide -OnlyTheseTests $OnlyTheseTests -ExcludeTests $ExcludeTests -WhitelistSigs $WhitelistSigs -IReallyWantToRunTestsThatChangeState:$IReallyWantToRunTestsThatChangeState -SkipSlowTests:$SkipSlowTests -SkipPolicyTests:$SkipPolicyTests -SkipNonEssentialTests:$SkipNonEssentialTests -RunWithoutElevation:$RunWithoutElevation -IpsOfAllDcs $IpsOfAllDcs
