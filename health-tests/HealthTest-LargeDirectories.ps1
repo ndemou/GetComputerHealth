@@ -150,10 +150,11 @@ function Get-DirFileProfile {
   function _FormatTopExts {
     param([object[]]$GroupFiles)
 
-    $extGroups =
+    $extGroups = @(
       $GroupFiles |
-      Group-Object { if ($_.Extension) { $_.Extension.ToLowerInvariant() } else { '(noext)' } } |
-      Sort-Object Count,Name -Descending
+        Group-Object { if ($_.Extension) { $_.Extension.ToLowerInvariant() } else { '(noext)' } } |
+        Sort-Object Count,Name -Descending
+    )
 
     if (-not $extGroups -or $extGroups.Count -eq 0) { return "" }
 

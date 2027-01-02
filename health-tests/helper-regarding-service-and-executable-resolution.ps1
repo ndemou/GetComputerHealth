@@ -309,7 +309,7 @@ function Split-FirstTokenWin32Argv {
     for($i=0;$i -lt $n;$i++){
       $argv[$i] = [Runtime.InteropServices.Marshal]::PtrToStringUni([Runtime.InteropServices.Marshal]::ReadIntPtr($p, $i*[IntPtr]::Size))
     }
-    $argv
+    return ,$argv
   } finally {
     if ($p -ne [IntPtr]::Zero) { [void][Win32SvcPath]::LocalFree($p) }
   }

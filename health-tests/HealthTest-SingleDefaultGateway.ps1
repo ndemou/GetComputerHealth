@@ -42,9 +42,11 @@ function Test-MultipleGatewayConfiguration {
   ))
 
   $ifAliases = $table.InterfaceAlias | Select-Object -Unique
-  $ifInfo = Get-NetIPInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Where-Object { $ifAliases -contains $_.InterfaceAlias } |
-            Select-Object InterfaceAlias,AutomaticMetric,InterfaceMetric,ConnectionState
+  $ifInfo = @(
+    Get-NetIPInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+      Where-Object { $ifAliases -contains $_.InterfaceAlias } |
+      Select-Object InterfaceAlias,AutomaticMetric,InterfaceMetric,ConnectionState
+  )
 
   write-verbose ("[DBG] Interface metrics:`n" + (
       $ifInfo | Format-Table InterfaceAlias,AutomaticMetric,InterfaceMetric,ConnectionState -AutoSize | Out-String
